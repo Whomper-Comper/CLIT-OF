@@ -584,6 +584,8 @@ test("configuration Auto sync creates and assigns the included clan role using c
     roles: { cache: new Map(), add: async role => { assigned.push([memberId, role]); } },
   });
   const linked = makeMember("linked"), unlinked = makeMember("unlinked");
+  f.guild.members.cache.set(linked.id, linked);
+  f.guild.members.cache.set(unlinked.id, unlinked);
   db.linkUser(linked.id, "openfront-linked", null, "profile_discord");
   db.linkUser("outside", "openfront-outside", null, "identity_token");
   const fetch = f.guild.members.fetch;
@@ -606,13 +608,41 @@ test("configuration Auto sync creates and assigns the included clan role using c
   assert.equal(error(submitted), "");
   assert.match(submitted.output.embeds[0].toJSON().description, /1 roles added/);
   assert.deepEqual(exists.mock.calls.map(call => call.arguments), [["TEST"]]);
-  assert.deepEqual(profile.mock.calls.map(call => call.arguments), [["openfront-linked"]]);
-  assert.equal(created[0].name, "(TEST) clan member");
+  assert.deepEqual(profile.mock.calls.map(call => call.arguments[0]), ["openfront-linked", "openfront-linked"]);
+  assert.equal(created[0].name, "TEST clan member");
   assert.deepEqual(created[0].permissions, []);
   assert.equal(created[0].mentionable, false);
   assert.deepEqual(assigned, [["linked", ids.member]]);
   assert.equal(db.getGuildClanConfig(f.guild.id, "TEST").member_role_id, ids.member);
   assert.equal(db.getGuildClanConfig(f.guild.id, "SKIP"), null);
+});
+
+for (const change of ["permission", "expiry"]) test(`Auto sync menu blocks final publication after ${change} changes during its final roster refresh`, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-07T12:00:00Z') });
+  const f = fixture({ manageGuild: true }), { id } = await open(f);
+  const config = savedConfig(f, { join_role_id: ids.approval, log_channel_id: ids.logs });
+  db.setGuildClanConfig(config);
+  f.user.guild = f.guild;
+  f.user.roles.cache.set(ids.approval, true);
+  db.linkGuildUser(f.guild.id, 'manager', f.userId, `final-autosync-${change}`, null);
+  let profiles = 0, rosters = 0, sends = 0;
+  t.mock.method(openfrontApi, 'getPlayerProfile', async () => ({ clans: ++profiles === 1 ? [{ tag: 'TEST', role: 'member' }] : [] }));
+  const fetch = f.guild.members.fetch;
+  f.guild.members.fetch = async options => {
+    if (!options && ++rosters === 4) {
+      if (change === 'permission') f.user.roles.cache.delete(ids.manager);
+      else t.mock.timers.tick(600_001);
+    }
+    return fetch(options);
+  };
+  f.guild.channels.cache = new Map([[ids.logs, { isTextBased: () => true, send: async () => { sends++; } }]]);
+  await action(f, id, 'clans');
+  const submitted = component(f, id, 'autosync_submit', 'modal', [], { fields: { getTextInputValue: () => '' } });
+  await handleConfigInteraction(submitted, new ClanSyncService({}));
+  assert.equal(rosters, 4);
+  assert.equal(sends, 0);
+  assert.equal(db.getGuildClanConfig(f.guild.id, 'TEST').last_sync_at, null);
+  assert.match(error(submitted), /access|session|expired/i);
 });
 
 test("Auto sync blocks role assignment if the config role is revoked during a profile lookup", async t => {
@@ -628,7 +658,7 @@ test("Auto sync blocks role assignment if the config role is revoked during a pr
   await action(f, id, "clans");
   const submitted = component(f, id, "autosync_submit", "modal", [], { fields: { getTextInputValue: () => "" } });
   await handleConfigInteraction(submitted, new ClanSyncService({}));
-  assert.match(error(submitted), /config role access/);
+  assert.match(error(submitted), /config role/i);
   assert.equal(db.getGuildClanConfig(f.guild.id, "TEST").last_sync_at, null);
 });
 

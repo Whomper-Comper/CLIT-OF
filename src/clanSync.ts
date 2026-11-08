@@ -1,7 +1,7 @@
 import { Client, Guild, GuildMember, TextChannel, EmbedBuilder, PermissionFlagsBits } from "discord.js";
 import { db, GuildClanConfig, LinkedUser, managedRoles } from "./db.js";
 import { openfrontApi } from "./api.js";
-import { MemberLocks, PacedQueue } from "./queues.js";
+import { MemberLocks, PacedQueue, QueueStoppedError } from "./queues.js";
 import { desiredRoles } from "./roles.js";
 import { configSnapshot, newClanDraft } from "./setupConfig.js";
 import { CommandError } from "./commands/support.js";
@@ -35,12 +35,28 @@ export interface JoinRoleMismatch {
 
 class StaleSyncError extends Error {}
 class SyncAuthorizationError extends CommandError {}
+class ClanSyncStoppedError extends CommandError {
+  constructor() { super("Clan sync stopped because the bot is shutting down."); }
+}
 type AuthorizeSync = () => Promise<void>;
+
+async function authorizeSync(authorize?: AuthorizeSync): Promise<void> {
+  if (!authorize) return;
+  try { await authorize(); }
+  catch { throw new SyncAuthorizationError("Auto sync stopped because config role access or the menu session could no longer be confirmed."); }
+}
 
 interface SyncMemberState {
   member: GuildMember;
   needsRoleRefresh: boolean;
   refreshError?: string;
+}
+
+interface PendingJoinMember {
+  member: GuildMember;
+  link: LinkedUser | null;
+  inClan: boolean;
+  ofUsername: string | null;
 }
 
 export class ClanSyncService {
@@ -54,17 +70,30 @@ export class ClanSyncService {
   private readonly memberLocks = new MemberLocks();
   private readonly rolePacer = new PacedQueue(1000);
   private lastCleanupGuild: string | undefined;
+  private readonly operations = new Set<Promise<unknown>>();
+  private stopPromise?: Promise<void>;
 
   constructor(client: Client) {
     this.client = client;
+  }
+
+  private assertRunning(): void {
+    if (this.stopping) throw new ClanSyncStoppedError();
+  }
+
+  private operation<T>(task: () => Promise<T>): Promise<T> {
+    if (this.stopping) return Promise.reject(new ClanSyncStoppedError());
+    const work = Promise.resolve().then(() => { this.assertRunning(); return task(); });
+    this.operations.add(work);
+    void work.finally(() => this.operations.delete(work)).catch(() => {});
+    return work;
   }
 
   /**
    * Start the background periodic clan sync scheduler.
    */
   startScheduler() {
-    this.stopScheduler();
-    this.stopping = false;
+    if (this.stopping || this.timer) return;
 
     // Run every 1 minute to check which guilds/clans are due for sync
     this.timer = setInterval(() => {
@@ -82,6 +111,12 @@ export class ClanSyncService {
   }
 
   stopScheduler() {
+    void this.stop();
+  }
+
+  /** Close admission immediately; let issued writes checkpoint before storage closes. */
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
     this.stopping = true;
     if (this.timer) {
       clearInterval(this.timer);
@@ -91,9 +126,15 @@ export class ClanSyncService {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
+    this.stopPromise = Promise.allSettled([this.rolePacer.stop(), ...this.operations]).then(() => {});
+    return this.stopPromise;
   }
 
-  private async processRoleCleanupQueue() {
+  private processRoleCleanupQueue(): Promise<void> {
+    return this.operation(() => this.processRoleCleanupQueueActive());
+  }
+
+  private async processRoleCleanupQueueActive() {
     if (this.cleaning) return;
     this.cleaning = true;
     try {
@@ -104,6 +145,7 @@ export class ClanSyncService {
         const key = `${job.guild_id}:${job.discord_id}`;
         try {
           await this.memberLocks.run(key, async () => {
+            this.assertRunning();
             const latest = db.getJob(job.guild_id, job.discord_id);
             if (!latest || latest.version !== job.version) return;
             const guild = this.client.guilds.cache.get(job.guild_id);
@@ -116,6 +158,7 @@ export class ClanSyncService {
               if (code === 10007) return null; // Discord Unknown Member: no roles remain to clean up.
               throw error;
             });
+            if (this.stopping) return;
             if (!member) {
               db.finishJob(job);
               return;
@@ -133,6 +176,7 @@ export class ClanSyncService {
             if (currentLink) {
               if (configs.length) {
                 const profile = await openfrontApi.getPlayerProfile(currentLink.openfront_id);
+                if (this.stopping) return;
                 if (!profile || !Array.isArray(profile.clans)) throw new Error("OpenFront clan membership is unavailable; cleanup will retry");
                 clans = profile.clans;
                 for (const role of desiredRoles(configs, profile.clans)) wanted.add(role);
@@ -169,7 +213,7 @@ export class ClanSyncService {
               if (!changed) return;
               remaining.shift();
               db.progressJob(job, remaining);
-              if (currentLink) {
+              if (currentLink && !this.stopping) {
                 const config = configs.find((config) => managedRoles([config]).includes(roleId));
                 if (config) {
                   const membership = clans.find((clan) => clan.tag.toUpperCase() === config.clan_tag);
@@ -184,6 +228,7 @@ export class ClanSyncService {
             if (isCurrent()) db.finishJob(job);
           });
         } catch (error) {
+          if (error instanceof ClanSyncStoppedError || error instanceof QueueStoppedError) return;
           db.retryJob(job, error instanceof Error ? error.message : String(error));
           console.warn(`[ClanSync] Role cleanup for ${job.discord_id} in guild ${job.guild_id} will retry:`, error);
           // The failed job backs off; other guilds can still make progress.
@@ -197,7 +242,11 @@ export class ClanSyncService {
   /**
    * Checks all guild clan configurations and syncs those that are due.
    */
-  async checkAndSyncAllGuilds() {
+  checkAndSyncAllGuilds(): Promise<void> {
+    return this.operation(() => this.checkAndSyncAllGuildsActive());
+  }
+
+  private async checkAndSyncAllGuildsActive() {
     if (this.isSyncing) return;
     this.isSyncing = true;
 
@@ -214,6 +263,7 @@ export class ClanSyncService {
       }
 
       for (const [guildId, guildConfigs] of byGuild) {
+        this.assertRunning();
         const guild = this.client.guilds.cache.get(guildId);
         if (!guild) continue;
 
@@ -248,16 +298,18 @@ export class ClanSyncService {
 
   /** Create a permission-free member role and save its ID as a normal clan mapping. */
   async createClanMemberMapping(guild: Guild, tag: string, authorize: AuthorizeSync): Promise<GuildClanConfig> {
-    return this.rolePacer.run(async () => {
+    return this.operation(() => this.rolePacer.run(async () => {
+      this.assertRunning();
       const existing = db.getGuildClanConfig(guild.id, tag);
       if (existing) return existing;
       const [roles, bot] = await Promise.all([guild.roles.fetch(), guild.members.fetchMe()]);
-      const name = `(${tag}) clan member`;
+      const name = `${tag} clan member`;
       if (!bot.permissions.has(PermissionFlagsBits.ManageRoles)) throw new CommandError("Give the bot Manage Roles before running Auto sync.");
       if (roles.some(role => role.name.toLowerCase() === name.toLowerCase())) {
         throw new CommandError(`A role named ${name} already exists. Select it manually in /config if it is safe to assign.`);
       }
       await authorize();
+      this.assertRunning();
       const current = db.getGuildClanConfig(guild.id, tag);
       if (current) return current;
       let role;
@@ -275,7 +327,7 @@ export class ClanSyncService {
         throw new CommandError(`Discord created ${name}, but the bot could not save its mapping. Review the role and clan settings in /config.`);
       }
       return config;
-    }, { guildId: guild.id });
+    }, { guildId: guild.id }));
   }
 
   /** Share initial roster discovery, retaining separate results and final freshness per clan. */
@@ -288,14 +340,17 @@ export class ClanSyncService {
     const lock = (index: number): Promise<GuildClanSyncResult[]> => index === lockTags.length
       ? this.syncGuildClansLocked(guild, selected, authorize)
       : this.guildLocks.run(`${guild.id}:${lockTags[index]}`, () => lock(index + 1));
-    return lock(0);
+    return this.operation(() => lock(0));
   }
 
   private async syncGuildClansLocked(guild: Guild, configs: GuildClanConfig[], authorize?: AuthorizeSync): Promise<GuildClanSyncResult[]> {
+    this.assertRunning();
     const buckets = configs.map((config) => ({ config, results: [] as SyncResult[], mismatches: [] as JoinRoleMismatch[], error: undefined as string | undefined }));
     // Failure here rejects the whole batch before any clan can be marked synced.
     const members = await guild.members.fetch();
-    if (authorize) await authorize();
+    this.assertRunning();
+    await authorizeSync(authorize);
+    this.assertRunning();
 
     for (const [memberId, initialMember] of members) {
       if (initialMember.user.bot) continue;
@@ -315,6 +370,7 @@ export class ClanSyncService {
       }
 
       for (const bucket of buckets) {
+        this.assertRunning();
         const { config } = bucket;
         if (state.needsRoleRefresh) await this.refreshSyncMember(state);
         const { member } = state;
@@ -329,7 +385,7 @@ export class ClanSyncService {
         bucket.results.push(result);
 
         if (result.rolesAdded.length > 0 || result.rolesRemoved.length > 0) {
-          await this.logRoleChange(guild, config, member, result);
+          await this.logRoleChange(guild, config, member, result, authorize);
         }
 
         if (config.join_role_id && member.roles.cache.has(config.join_role_id) && !result.inClan && !result.error) {
@@ -340,10 +396,12 @@ export class ClanSyncService {
     }
 
     for (const bucket of buckets) {
-      if (authorize) await authorize();
+      this.assertRunning();
+      await authorizeSync(authorize);
       try {
-        await this.finishGuildClanSync(guild, bucket.config, bucket.results, bucket.mismatches);
+        await this.finishGuildClanSync(guild, bucket.config, bucket.results, bucket.mismatches, authorize);
       } catch (error) {
+        if (error instanceof SyncAuthorizationError || error instanceof ClanSyncStoppedError) throw error;
         // A failed final refresh cannot complete this clan or block other clans.
         bucket.error = (error instanceof Error ? error.message : String(error)) || "Clan sync failed";
       }
@@ -351,7 +409,8 @@ export class ClanSyncService {
     return buckets.map(({ config, results, error }) => ({ config, results, ...(error ? { error } : {}) }));
   }
 
-  private async finishGuildClanSync(guild: Guild, config: GuildClanConfig, results: SyncResult[], mismatches: JoinRoleMismatch[]): Promise<void> {
+  private async finishGuildClanSync(guild: Guild, config: GuildClanConfig, results: SyncResult[], mismatches: JoinRoleMismatch[], authorize?: AuthorizeSync): Promise<void> {
+    this.assertRunning();
     const isCurrentConfig = () => {
       const latest = db.getGuildClanConfig(guild.id, config.clan_tag);
       return guild.id === config.guild_id && latest !== null &&
@@ -362,12 +421,17 @@ export class ClanSyncService {
       // Earlier entries can become stale while other members' profiles are fetched.
       // Refresh the roster once, then validate every identity and role without another await.
       const latestMembers = await guild.members.fetch();
+      this.assertRunning();
+      await authorizeSync(authorize);
+      this.assertRunning();
       if (isCurrentConfig()) {
         const currentMismatches: JoinRoleMismatch[] = [];
         for (const mismatch of mismatches) {
-          const member = latestMembers.get(mismatch.discordId);
+          // Authorization also awaits: a Gateway departure or role update may
+          // replace the fetched member object while access is being checked.
+          const member = (guild.members.cache ?? latestMembers).get(mismatch.discordId);
           const link = db.getEffectiveLink(guild.id, mismatch.discordId);
-          if (!member || member.user.bot || !config.join_role_id || !member.roles.cache.has(config.join_role_id)) continue;
+          if (!latestMembers.has(mismatch.discordId) || !member || member.user.bot || !config.join_role_id || !member.roles.cache.has(config.join_role_id)) continue;
           if (mismatch.linkedAt === null ? !!link :
               !link || link.openfront_id !== mismatch.openfrontId || link.linked_at !== mismatch.linkedAt) continue;
           currentMismatches.push({ ...mismatch, openfrontUsername: link?.openfront_username ?? null });
@@ -378,6 +442,8 @@ export class ClanSyncService {
 
     // Fetching members and processing their roles can outlive a configuration edit.
     // Do not postpone the replacement mapping's first sync with this stale pass.
+    await authorizeSync(authorize);
+    this.assertRunning();
     if (!results.some((result) => result.error) && isCurrentConfig()) {
       db.updateClanLastSync(guild.id, config.clan_tag);
     }
@@ -387,6 +453,7 @@ export class ClanSyncService {
    * Sync clan roles for a single member across ALL configured clans for their guild.
    */
   async syncMember(member: GuildMember): Promise<SyncResult[]> {
+    this.assertRunning();
     const configs = db.getGuildConfigs(member.guild.id);
     if (configs.length === 0) return [];
 
@@ -398,9 +465,14 @@ export class ClanSyncService {
 
   /** Sync an already-bound member across only the caller's selected mappings. */
   async syncMemberClans(member: GuildMember, link: LinkedUser, configs: readonly GuildClanConfig[]): Promise<SyncResult[]> {
+    return this.operation(() => this.syncMemberClansActive(member, link, configs));
+  }
+
+  private async syncMemberClansActive(member: GuildMember, link: LinkedUser, configs: readonly GuildClanConfig[]): Promise<SyncResult[]> {
     const results: SyncResult[] = [];
     const state: SyncMemberState = { member, needsRoleRefresh: false };
     for (const config of configs) {
+      this.assertRunning();
       if (state.needsRoleRefresh) await this.refreshSyncMember(state);
       const result = state.refreshError ? this.memberRefreshFailure(state, link, config)
         : await this.syncMemberForClan(state.member, link, config);
@@ -418,6 +490,7 @@ export class ClanSyncService {
     if (state.refreshError) return;
     try {
       const latest = await state.member.guild.members.fetch({ user: state.member.id, force: true });
+      this.assertRunning();
       if (latest.id !== state.member.id || latest.guild.id !== state.member.guild.id || latest.user?.bot) {
         throw new Error("Could not refresh the current server member after role changes");
       }
@@ -426,6 +499,7 @@ export class ClanSyncService {
       state.member = latest;
       state.needsRoleRefresh = false;
     } catch (error) {
+      if (error instanceof ClanSyncStoppedError) throw error;
       // No later clan may treat the stale role cache as a successful observation.
       state.refreshError = (error instanceof Error ? error.message : String(error)) || "Member refresh failed after role changes";
     }
@@ -445,9 +519,9 @@ export class ClanSyncService {
     config: GuildClanConfig,
     authorize?: AuthorizeSync,
   ): Promise<SyncResult> {
-    return this.memberLocks.run(`${config.guild_id}:${member.id}`, () =>
+    return this.operation(() => this.memberLocks.run(`${config.guild_id}:${member.id}`, () =>
       this.syncMemberForClanLocked(member, link, config, authorize)
-    );
+    ));
   }
 
   private async syncMemberForClanLocked(
@@ -456,6 +530,7 @@ export class ClanSyncService {
     config: GuildClanConfig,
     authorize?: AuthorizeSync,
   ): Promise<SyncResult> {
+    this.assertRunning();
     const result: SyncResult = {
       discordId: member.id,
       openfrontId: link.openfront_id,
@@ -468,6 +543,7 @@ export class ClanSyncService {
 
     try {
       const profile = await openfrontApi.getPlayerProfile(link.openfront_id);
+      this.assertRunning();
       if (!profile) {
         result.error = "Profile not found or API unreachable";
         return result;
@@ -504,10 +580,9 @@ export class ClanSyncService {
         if (member.roles.cache.has(operation.role) === operation.add) continue;
         try {
           await this.rolePacer.run(async () => {
-            if (authorize) {
-              try { await authorize(); }
-              catch { throw new SyncAuthorizationError("Auto sync stopped because config role access or the menu session could no longer be confirmed."); }
-            }
+            this.assertRunning();
+            await authorizeSync(authorize);
+            this.assertRunning();
             const latest = db.getEffectiveLink(config.guild_id, member.id);
             const latestConfig = db.getGuildClanConfig(config.guild_id, config.clan_tag);
             if (!latest || latest.openfront_id !== link.openfront_id || latest.linked_at !== currentLink.linked_at ||
@@ -520,14 +595,14 @@ export class ClanSyncService {
           }, { guildId: config.guild_id });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (error instanceof SyncAuthorizationError) throw error;
+          if (error instanceof SyncAuthorizationError || error instanceof ClanSyncStoppedError || error instanceof QueueStoppedError) throw error;
           result.error = [result.error, message].filter(Boolean).join("; ");
           if (error instanceof StaleSyncError) break;
           console.warn(`[ClanSync] Role update failed for ${member.id} in guild ${config.guild_id}:`, message);
         }
       }
     } catch (err) {
-      if (err instanceof SyncAuthorizationError) throw err;
+      if (err instanceof SyncAuthorizationError || err instanceof ClanSyncStoppedError || err instanceof QueueStoppedError) throw err;
       result.error = err instanceof Error ? err.message : String(err);
     }
 
@@ -540,15 +615,15 @@ export class ClanSyncService {
   async getPendingJoinMembers(
     guild: Guild,
     config: GuildClanConfig
-  ): Promise<{
-    member: GuildMember;
-    link: LinkedUser | null;
-    inClan: boolean;
-    ofUsername: string | null;
-  }[]> {
+  ): Promise<PendingJoinMember[]> {
+    return this.operation(() => this.getPendingJoinMembersActive(guild, config));
+  }
+
+  private async getPendingJoinMembersActive(guild: Guild, config: GuildClanConfig): Promise<PendingJoinMember[]> {
     if (!config.join_role_id) return [];
 
     const members = await guild.members.fetch();
+    this.assertRunning();
 
     const pendingList: {
       member: GuildMember;
@@ -575,6 +650,7 @@ export class ClanSyncService {
       }
 
       const profile = await openfrontApi.getPlayerProfile(link.openfront_id);
+      this.assertRunning();
       if (!profile || !Array.isArray(profile.clans)) throw new Error("Could not check pending clan invites: OpenFront membership is unavailable.");
       const inClan = Boolean(
         profile.clans?.some((c) => c.tag.toUpperCase() === targetClanTag)
@@ -598,10 +674,15 @@ export class ClanSyncService {
    * the log channel and checks if they can be synced.
    */
   async handleMemberRoleUpdate(oldMember: GuildMember, newMember: GuildMember) {
+    return this.operation(() => this.handleMemberRoleUpdateActive(oldMember, newMember));
+  }
+
+  private async handleMemberRoleUpdateActive(oldMember: GuildMember, newMember: GuildMember) {
     const configs = db.getGuildConfigs(newMember.guild.id);
     if (configs.length === 0) return;
 
     for (const config of configs) {
+      this.assertRunning();
       if (!config.join_role_id) continue;
 
       const hadRole = oldMember.roles.cache.has(config.join_role_id);
@@ -616,6 +697,7 @@ export class ClanSyncService {
           // Alert in log channel that they need to link
           if (config.log_channel_id) {
             const currentMember = await newMember.guild.members.fetch({ user: newMember.id, force: true }).catch(() => null);
+            this.assertRunning();
             if (!currentMember || !this.currentApprovalNotice(currentMember, config, null)) continue;
             const channel = newMember.guild.channels.cache.get(config.log_channel_id) as TextChannel | undefined;
             if (channel?.isTextBased()) {
@@ -643,6 +725,7 @@ export class ClanSyncService {
             // Needs in-game invite!
             if (config.log_channel_id) {
               const currentMember = await newMember.guild.members.fetch({ user: newMember.id, force: true }).catch(() => null);
+              this.assertRunning();
               if (!currentMember || !this.currentApprovalNotice(currentMember, config, link)) continue;
               const channel = newMember.guild.channels.cache.get(config.log_channel_id) as TextChannel | undefined;
               if (channel?.isTextBased()) {
@@ -678,9 +761,16 @@ export class ClanSyncService {
     guild: Guild,
     config: GuildClanConfig,
     member: GuildMember,
-    result: SyncResult
+    result: SyncResult,
+    authorize?: AuthorizeSync,
   ) {
+    return this.operation(() => this.logRoleChangeActive(guild, config, member, result, authorize));
+  }
+
+  private async logRoleChangeActive(guild: Guild, config: GuildClanConfig, member: GuildMember, result: SyncResult, authorize?: AuthorizeSync) {
     if (!config.log_channel_id) return;
+    await authorizeSync(authorize);
+    this.assertRunning();
 
     // A role write can finish after the mapping or member's identity changes.
     // Do not publish stale identity details to the old destination.
@@ -732,6 +822,7 @@ export class ClanSyncService {
     config: GuildClanConfig,
     mismatches: JoinRoleMismatch[]
   ) {
+    this.assertRunning();
     if (!config.log_channel_id || mismatches.length === 0) return;
 
     try {

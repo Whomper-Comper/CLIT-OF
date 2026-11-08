@@ -1,13 +1,22 @@
 import { setTimeout as delay } from "node:timers/promises";
 
+export class QueueStoppedError extends Error {
+  constructor() { super("Role queue stopped."); }
+}
+
 /** One shared lane for role writes, in addition to discord.js's HTTP bucket handling. */
 export class PacedQueue {
   private pending: { task: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void; priority: number; guild: string }[] = [];
   private running = false;
   private lastGuild = new Map<number, string>();
   private nextAt = 0;
+  private stopped = false;
+  private draining: Promise<void> = Promise.resolve();
+  private stopPromise?: Promise<void>;
+  private readonly spacing = new AbortController();
   constructor(private spacingMs = 1000, private sleep = delay, private now = Date.now) {}
   run<T>(task: () => Promise<T>, options: { priority?: number; guildId?: string } = {}): Promise<T> {
+    if (this.stopped) return Promise.reject(new QueueStoppedError());
     const result = new Promise<T>((resolve, reject) => {
       this.pending.push({ task, resolve: (value) => resolve(value as T), reject,
         priority: options.priority ?? 0, guild: options.guildId ?? "" });
@@ -15,14 +24,23 @@ export class PacedQueue {
     if (!this.running) {
       this.running = true;
       // Let work submitted together compete by priority before the first write.
-      void Promise.resolve().then(() => this.drain());
+      this.draining = Promise.resolve().then(() => this.drain());
     }
     return result;
   }
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    this.stopped = true;
+    for (const entry of this.pending.splice(0)) entry.reject(new QueueStoppedError());
+    this.spacing.abort();
+    this.stopPromise = this.draining;
+    return this.stopPromise;
+  }
   private async drain() {
-    while (this.pending.length) {
+    try { while (!this.stopped && this.pending.length) {
       const wait = this.nextAt - this.now();
-      if (wait > 0) await this.sleep(wait);
+      if (wait > 0) await this.sleep(wait, undefined, { signal: this.spacing.signal });
+      if (this.stopped || !this.pending.length) break;
       // Choose after waiting so a newly queued unlink can overtake ordinary sync.
       const priority = Math.max(...this.pending.map((entry) => entry.priority));
       const guilds = [...new Set(this.pending.filter((entry) => entry.priority === priority).map((entry) => entry.guild))].sort();
@@ -34,8 +52,11 @@ export class PacedQueue {
       try { entry.resolve(await entry.task()); }
       catch (error) { entry.reject(error); }
       finally { this.nextAt = this.now() + this.spacingMs; }
-    }
-    this.running = false;
+    } } catch (error) {
+      // A failed spacing wait must settle callers as well as the drain promise.
+      for (const entry of this.pending.splice(0)) entry.reject(error);
+      if (!this.stopped) throw error;
+    } finally { this.running = false; }
   }
 }
 

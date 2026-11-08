@@ -23,6 +23,7 @@ import { handleCommunityInteraction } from "./community/interactions.js";
 import { lobbyCommand } from "./commands/lobby.js";
 import { lobbyFeed } from "./lobby/feed.js";
 import { LobbyWorker } from "./lobby/worker.js";
+import { RuntimeLifecycle } from "./runtimeLifecycle.js";
 
 validateConfig();
 
@@ -44,8 +45,15 @@ const historyCollector = new HistoryCollector(client, db, openfrontApi, {
     return buildWeeklyReport(guild, start, end);
   },
 });
+const lifecycle = new RuntimeLifecycle({
+  stop: [clearDeploymentHealth, () => clanSyncService.stop(), () => lobbyFeed.stop(),
+    () => lobbyWorker.stop(), () => historyCollector.stop(), () => communityService.stop()],
+  destroy: () => client.destroy(),
+  close: () => db.close(),
+  onError: error => console.error("[Bot] Runtime lifecycle failure:", error),
+});
 
-client.once(Events.ClientReady, (c) => {
+client.once(Events.ClientReady, (c) => lifecycle.run(() => {
   console.log(`[Bot] Ready! Logged in as ${c.user.tag} (${c.user.id})`);
 
   c.user.setActivity("OpenFront Clans", { type: ActivityType.Watching });
@@ -57,10 +65,10 @@ client.once(Events.ClientReady, (c) => {
   lobbyFeed.start();
   lobbyWorker.start();
   writeDeploymentHealth();
-});
+}));
 
 // Auto-sync roles when a member joins the Discord server
-client.on(Events.GuildMemberAdd, async (member) => {
+client.on(Events.GuildMemberAdd, (member) => lifecycle.run(async () => {
   try {
     const link = db.getEffectiveLink(member.guild.id, member.id);
     if (link) {
@@ -70,16 +78,16 @@ client.on(Events.GuildMemberAdd, async (member) => {
   } catch (err) {
     console.warn(`[Bot] Error auto-syncing new member ${member.id}:`, err);
   }
-});
+}));
 
-client.on(Events.GuildMemberRemove, (member) => {
+client.on(Events.GuildMemberRemove, (member) => lifecycle.run(() => {
   db.history.purgeMember(member.guild.id, member.id);
   db.community.purgeMember(member.guild.id, member.id);
-});
-client.on(Events.GuildDelete, (guild) => { db.community.purgeGuild(guild.id); });
+}));
+client.on(Events.GuildDelete, (guild) => lifecycle.run(() => { db.community.purgeGuild(guild.id); }));
 
 // Detect when a member is assigned roles (e.g. given the join_role like "@Mars")
-client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+client.on(Events.GuildMemberUpdate, (oldMember, newMember) => lifecycle.run(async () => {
   try {
     // Only proceed if oldMember is a full GuildMember (not partial)
     if (oldMember instanceof GuildMember && newMember instanceof GuildMember) {
@@ -88,10 +96,10 @@ client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
   } catch (err) {
     console.warn(`[Bot] Error handling GuildMemberUpdate for ${newMember.id}:`, err);
   }
-});
+}));
 
 // Keep command and component failures inside the Discord event boundary.
-client.on(Events.InteractionCreate, async (interaction) => {
+client.on(Events.InteractionCreate, (interaction) => lifecycle.run(async () => {
   try {
     if (interaction.isAutocomplete?.() && interaction.commandName === "lobby") {
       await lobbyCommand.autocomplete(interaction);
@@ -127,34 +135,19 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
     } catch { /* expired interactions and unavailable Discord cannot be replied to */ }
   }
-});
+}));
 
 // Stop the scheduler and release resources on either shutdown signal.
-async function shutdown() {
+async function shutdown(failed = false) {
   console.log("[Bot] Shutting down gracefully...");
-  clearDeploymentHealth();
-  clanSyncService.stopScheduler();
-  lobbyFeed.stop();
-  await lobbyWorker.stop();
-  await historyCollector.stop();
-  await communityService.stop();
-  await client.destroy();
-  db.close();
-  process.exit(0);
+  await lifecycle.shutdown(failed);
+  process.exitCode = lifecycle.exitCode;
 }
 
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+process.once("SIGINT", () => shutdown());
+process.once("SIGTERM", () => shutdown());
 
 client.login(CONFIG.DISCORD_TOKEN).catch(async (err) => {
   console.error("[Bot] Login failed:", err);
-  clearDeploymentHealth();
-  clanSyncService.stopScheduler();
-  lobbyFeed.stop();
-  await lobbyWorker.stop();
-  await historyCollector.stop();
-  await communityService.stop();
-  await client.destroy();
-  db.close();
-  process.exitCode = 1;
+  await shutdown(true);
 });

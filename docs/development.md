@@ -18,7 +18,7 @@ Read the [architecture](architecture.md) before changing persistence, identity, 
 
 The [Oracle ARM runbook](oracle-arm.md) explains the selected Node runtime, architecture checks and offline CPU/RSS workload. `node tools/check-runtime.mjs` makes no external requests and imports no bot configuration. `.github/workflows/verify.yml` runs isolated Node verification on Linux x64 and ARM64 without deployment credentials for pull requests, manual dispatch and pushes to main or `feat/**` branches.
 
-The package requires Node.js **22.13.0 or newer**. It uses Node's built-in `node:sqlite` `DatabaseSync`; installing a separate SQLite npm driver is unnecessary. `package.json` declares ESM (`"type": "module"`). TypeScript targets ES2022, uses strict checking and `NodeNext` module/module resolution, and emits from `src/` to `dist/`. Source imports use `.js` extensions so compiled imports resolve correctly. Tests are JavaScript ESM `.mjs` files that import the compiled `dist/` modules.
+The package requires Node.js **22.13.0 or newer**. It uses Node's built-in `node:sqlite` `DatabaseSync`; installing a separate SQLite npm driver is unnecessary. `package.json` declares ESM (`"type": "module"`). TypeScript targets ES2022, uses strict checking plus `noUnusedLocals`/`noUnusedParameters` and `NodeNext` module/module resolution, and emits from `src/` to `dist/`. Source imports use `.js` extensions so compiled imports resolve correctly. Tests are JavaScript ESM `.mjs` files that import the compiled `dist/` modules. Preserve compatible argument positions with an underscore-prefixed parameter when an argument is intentionally unused.
 
 Install locked dependencies from the repository root:
 
@@ -131,6 +131,8 @@ The suites below cover foundation, community and lobby behavior. Cross-cutting c
 
 ## Adding or changing a command
 
+Configuration and statistics retain their original command exports, with separate `configViews`/`configTypes` and `statsViews`/`statsTypes` modules. Keep screen-specific queries, session mutations, authorization, lazy data loading and graph-cache updates in the controllers. Supply prepared data to views; import pure text helpers from `commands/formatting.ts` rather than the runtime-dependent `support.ts`. The latter re-exports the helpers for existing command callers.
+
 1. Put the handler and `SlashCommandBuilder` definition in `src/commands/`, following the shared command shape. Add it to `commands` in `src/commands/index.ts`; runtime routing and registration both consume this list. Avoid a second independently maintained registration definition. For action families, use `actions.ts` to share the action inventory between the required choice and per-action required/optional input rules. Keep union inputs optional in the slash schema and validate them synchronously before replies, permission lookups, cooldowns or state changes. Legacy subcommand payloads remain supported during registration rollout; `test/helpers/community.mjs` supplies a real Discord option resolver for those fixtures.
 2. Decide whether the action needs a guild, cached guild membership, manager role, explicit debug role or identity ownership. Apply the existing access helper that matches the action. Manage Server is a recovery/bootstrap right for configuration, not a blanket replacement for the clan or debug role.
 3. Validate simple input and apply appropriate throttling before expensive work. Defer before slow membership/API work. Use `privateReply` for identity verification, configuration and debug; only use the configurable ordinary reply helper where exposing that command's result is intended. Disable mention parsing on output.
@@ -169,11 +171,27 @@ Keep Discord limits in mind: long names need escaping/truncation, large lists ne
 
 ## Working with asynchronous state safely
 
+All runtime event entry points use `RuntimeLifecycle`, including readiness and synchronous member/guild cleanup. Track a handler before invoking it, since it may itself initiate shutdown. Report unexpected handler failures at settlement and retain their failing status even before shutdown. Stop service admission before awaiting drains; use settlement of every stop/handler rather than early-rejecting aggregation. Await `ClanSyncService.stop()` before closing SQLite. `stopScheduler()` is only the synchronous initiation API, and stopped services require new instances. Preserve checkpoint/retry completion for issued writes while suppressing unstarted writes, logs and success timestamps.
+
 The bot is single-process, but concurrent promises still create races. Use `MemberLocks` for the appropriate identity/guild/member scope, and check current durable state after slow work and before side effects. `role_jobs.version`, `linked_at`, settings revisions, clan snapshots and deletion tombstones each protect a different state transition; dropping one because another exists weakens the boundary.
 
 Keep persisted jobs restartable and retries bounded in delay/work. Preserve priority when coalescing cleanup, obsolete role IDs when replacing configurations, and progress when processing one role at a time. Route actual role writes through the same lane. The collector has its own request budget so background history does not hold up role cleanup. Inject clocks/API boundaries in focused tests rather than waiting real minutes or using live network calls.
 
 For changes that claim to fix a race, build a fixture that pauses the external request, mutates the identity/settings/access state, resumes it and asserts that no stale storage, role write or publication happens. Also test that unrelated valid work still progresses; rejecting everything is not a correct reconciliation strategy.
+
+### Reliability and view-boundary regression suites
+
+Verified on 7 November 2026: `npm test` passes all 932 cases on Node 26.4.0, Windows x64, with the filesystem access required for SQLite backup renames. This includes the strict TypeScript build and unused-local/parameter checks. These are isolated local results, not live Discord/OpenFront or Oracle ARM verification.
+
+Build before these focused runs:
+
+```sh
+npm run build
+node --test test/clan-sync-authorization.test.mjs test/clan-sync-stop.test.mjs test/clan-autosync-discovery.test.mjs test/access-config.test.mjs
+node --test test/queue-stop.test.mjs test/runtime-lifecycle.test.mjs test/runtime-shutdown.test.mjs test/command-views.test.mjs
+```
+
+The authorization suite pauses final roster lookup, role writes and summary delivery, then revokes access/session authority. The real configuration-menu tests also expire the saved session or remove its config role during final roster loading. Discovery covers fresh linked-human inventory, whitelist/blacklist precedence, unknown whitelist tags, unavailable profiles, unlink/departure and the ten-clan cap. Shutdown suites cover deferred requests, lock waiters, spacing cancellation, issued cleanup/provisioning recovery, concurrent signals/login failure, late events, independent stop failures and synchronous shutdown initiation. `command-views` imports renderers with runtime configuration loading forbidden; existing configuration/statistics/session/router suites verify rendering and state behavior.
 
 ## Community regression inventory and performance evidence
 

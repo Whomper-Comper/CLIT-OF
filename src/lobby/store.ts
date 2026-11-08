@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { CommandError } from "../commandError.js";
 import { withCommunityTransaction } from "../community/transactions.js";
-import { matches, normalize, type Lobby, type Rule } from "./model.js";
+import { matches, type Lobby, type Rule } from "./model.js";
 export interface Settings {
   guild: string;
   enabled: boolean;
@@ -114,7 +114,7 @@ export class LobbyStore {
     guild: string,
     enabled: boolean,
     channel: string | null,
-    now: number,
+    _now: number,
   ): Settings {
     if (enabled && !channel)
       throw new CommandError(
@@ -205,7 +205,7 @@ export class LobbyStore {
       .get(guild, user);
     return r ? decodeSearch(r) : null;
   }
-  stop(guild: string, user: string, now: number): void {
+  stop(guild: string, user: string, _now: number): void {
     this.transaction(() => {
       this.sql
         .prepare(
@@ -414,7 +414,7 @@ export class LobbyStore {
     if (this.search(n.guild, n.user)?.generation === n.generation)
       this.stop(n.guild, n.user, now);
   }
-  obsolete(id: string, now: number): void {
+  obsolete(id: string, _now: number): void {
     const n = this.notification(id);
     if (!n) return;
     this.transaction(() => {

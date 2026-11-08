@@ -30,7 +30,9 @@ The bot is one Node.js process, written in strict TypeScript and compiled to ESM
 | `src/commands/link.ts`, `unlink.ts`, `whois.ts` | Verified identity linking, self-unlink, identity lookup |
 | `src/commands/clan.ts`, `clanHandlers.ts` | Clan action definitions and server administration handlers |
 | `src/commands/config.ts`, `src/setupConfig.ts` | Interactive drafts, permissions, revision checks, role/channel validation |
-| `src/commands/stats.ts` | Statistics selections, interactive page sessions, lazy game/Elo loading and rendering |
+| `src/commands/configViews.ts`, `configTypes.ts` | Prepared configuration view data, shared session/control contracts and rendering without storage access or session mutation |
+| `src/commands/stats.ts` | Statistics selections, interactive page sessions, lazy game/Elo loading and graph-cache updates |
+| `src/commands/statsViews.ts`, `statsTypes.ts`, `formatting.ts` | Statistics view rendering and shared contracts; pure formatting re-exported by command support |
 | `src/commands/debug.ts`, `dice.ts` | Explicitly authorized diagnostic exports/settings and bounded animated dice rolls |
 | `src/commands/support.ts`, `errorMessages.ts`, `src/access.ts`, `src/utils.ts` | Safe replies, errors, identity locks, throttles, access decisions and input parsing |
 | `src/clanSync.ts`, `src/roles.ts`, `src/queues.ts` | Role reconciliation, desired-role union, paced writes and in-memory locks |
@@ -42,12 +44,13 @@ The bot is one Node.js process, written in strict TypeScript and compiled to ESM
 | `src/memberLinks.ts` | Pure shared filtering of human identity links against a caller-supplied roster for coverage, weekly reports and history collection; callers retain fresh fetches and identity/race checks |
 | `src/commands/statsGraph.ts`, `statsLineGraph.ts` | Text bar charts and dependency-free PNG Elo line graphs |
 | `src/deploymentHealth.ts`, `tools/check-deployment-health.mjs` | Process-owned readiness marker and deployment check |
+| `src/runtimeLifecycle.ts` | Event admission, tracked handler lifetimes and one shared resource-draining shutdown |
 
 ## Startup, events and shutdown
 
 Importing `db.ts` creates the exported database singleton; importing command definitions can therefore open/migrate the database even in the command registration process. Configuration is loaded at module evaluation, so test/environment overrides must precede imports. `validateConfig()` runs in the bot and registration entry points, but it does not remove these import side effects.
 
-The Discord client requests `Guilds` and privileged `GuildMembers` intents and disables automatic mention parsing. At `ClientReady`, it sets its activity, starts role scheduling and history collection, then writes an optional readiness marker. The marker proves this process reached ready; it is not continuous API or queue health monitoring.
+The Discord client requests `Guilds` and privileged `GuildMembers` intents and disables automatic mention parsing. At `ClientReady`, it sets its activity, starts role scheduling, history collection, community work, the lobby feed and lobby delivery, then writes an optional readiness marker. The marker proves this process reached ready; it is not continuous API or queue health monitoring. Readiness itself passes through lifecycle admission, so a late ready event cannot restart services during shutdown.
 
 ```mermaid
 flowchart TD
@@ -56,8 +59,10 @@ flowchart TD
     C --> D[Discord ClientReady]
     D --> E[Start role scheduler and cleanup worker]
     D --> F[Start history worker]
+    D --> M[Community and lobby services]
     D --> G[Write optional readiness marker]
-    H[InteractionCreate] --> I[Configuration components]
+    H[InteractionCreate] --> N[Community and lobby interactions]
+    N -->|unhandled| I[Configuration components]
     I -->|unhandled| J[Statistics buttons]
     J -->|unhandled slash command| K[commandsByName handler]
     I --> L[Shared error boundary]
@@ -65,9 +70,15 @@ flowchart TD
     K --> L
 ```
 
-The interaction boundary first offers events to configuration, then statistics, then slash-command handlers. Unknown slash commands receive an actionable error. Expected `CommandError`/`OpenFrontApiError` failures receive controlled wording; unexpected failures are logged and receive a generic fallback. An acknowledged slash command edits its own reply and clears embeds/components. An acknowledged component sends a private follow-up so the original message remains intact. Reply failures, including expired interactions, stay within the event boundary.
+The interaction boundary handles lobby autocomplete, then offers events to community/lobby controls, configuration, statistics and slash-command handlers. Unknown slash commands receive an actionable error. Expected `CommandError`/`OpenFrontApiError` failures receive controlled wording; unexpected failures are logged and receive a generic fallback. An acknowledged slash command edits its own reply and clears embeds/components. An acknowledged component sends a private follow-up so the original message remains intact. Reply failures, including expired interactions, stay within the event boundary.
 
-Member join triggers synchronization only when an effective link exists. Member removal purges that guild's associated player history; it does not delete the identity link. Member role updates can trigger approval-role handling. `SIGINT` and `SIGTERM` clear the process-owned marker, stop role timers, await the history worker, destroy the Discord client and close SQLite. Login failure performs comparable cleanup and sets a failing exit code. Role scheduler stop sets a flag and clears timers; unlike history stop, it does not expose a promise that drains every outstanding role operation.
+Member join triggers synchronization only when an effective link exists. Member removal purges that guild's associated player history and community records; it does not delete the identity link. Guild removal purges community records. Member role updates can trigger approval-role handling. All callbacks pass through `RuntimeLifecycle`, including synchronous cleanup and readiness.
+
+`SIGINT`, `SIGTERM` and login failure share one shutdown. Admission closes immediately; all stop hooks are invoked independently before awaiting anything. Shutdown settles every worker and admitted event handler, including rejected work, before destroying the Discord client and closing SQLite once. Unexpected event failures are reported when they settle and retain a failing exit status even when shutdown happens later. A stop failure does not prevent other stop hooks from running, and login/cleanup failure leaves the exit code nonzero even if another signal also requests shutdown. There is no forced-close timeout or immediate `process.exit`: an outstanding external operation must settle before its resources are closed.
+
+`ClanSyncService.stop(): Promise<void>` is terminal and idempotent. `stopScheduler()` initiates the same stop without waiting; teardown callers must await `stop()`. Repeated startup is harmless while running, and a stopped instance cannot restart. The service tracks scheduler, cleanup, manual sync, provisioning, approval and log lifetimes, including lock/pacer waits. Stopping rejects unstarted work and prevents new writes/notices/success timestamps after awaited lookups. An already-issued cleanup write can persist version-checked progress or retry state during draining. An already-issued role creation can save a still-authorized, conflict-free mapping, or report the created role for manual recovery.
+
+`PacedQueue.stop()` rejects queued/new entries, aborts the spacing timer and awaits the active callback. Cancellation is not a failed cleanup attempt; a real failed Discord write still persists its retry. Normal priority, guild fairness and the one-second post-write spacing remain unchanged.
 
 ## Identity and access boundaries
 
@@ -89,6 +100,8 @@ Access is intentionally separate from identity ownership:
 
 Clan snapshots serialize explicit configuration fields in a fixed order, because supported legacy tables can have appended columns in a different physical order from a new draft. Config edits stage session copies until Discord accepts the redraw. Durable saves publish the committed revision/snapshot before replying; a rejected reply does not undo or automatically repeat the database write. Safe config diagnostics record action/stage/code/timing and acknowledgement state without raw Discord error objects or webhook tokens.
 
+Configuration rendering receives a discriminated screen-data snapshot: only home/clan/access/diagnostic screens load their relevant store values. Controllers normalize pagination, enforce access and commit session changes; views neither query storage nor change sessions. Statistics controllers likewise retain loading, invalidation and Elo graph-cache mutation, supplying rendering with a prepared graph buffer and current history availability. Shared pure formatting has no runtime configuration/database dependency, so both view modules can be imported independently.
+
 Configuration sessions live in memory for ten minutes and bind a random session ID to the owner and guild, with at most 200 retained sessions. Statistics sessions also last ten minutes, bind the original message, reject concurrent button loads and retain at most 500 sessions. `ExpiringSessions` releases expired entries even while the bot is idle, with one unreferenced earliest-deadline timer per registry; reaching a cap evicts the oldest inserted entry. Reads do not extend deadlines. Community menus use the same helper with a 200-entry cap and preserve the explicit clock supplied by their callers. Clock changes rearm expiry without renewing the saved deadline. Timers do not keep the process alive. Revoked or expired in-flight menus cannot republish a registry entry; handlers retain post-await liveness checks, including configuration access/redraw boundaries. History-dependent statistics pages recheck history settings revision, identity/link timestamp and deletion tombstones after asynchronous work; invalidation clears cached history, analytics and Elo graph state. Session maps, throttles and locks disappear on restart; database checkpoints and jobs survive.
 
 Whois and statistics lookups that use a saved link recheck that scoped identity and timestamp after profile requests. Statistics also rechecks before its initial reply and subsequent page edits; an unlinked public-ID lookup has no saved binding to revalidate. Already published messages have their own lifetime.
@@ -109,7 +122,9 @@ Single-role discord.js REST methods return updated clones and can leave the supp
 
 Before recording a successful clan sync, the scheduler rechecks that the mapping still has the same configuration; a pass that fetched members under an older mapping cannot defer the changed mapping's next sync.
 
-When an invite summary is needed, sync refreshes the server roster once and rechecks each pending member's approval role and identity binding before publishing. A failed roster refresh prevents publication and a successful-sync timestamp. Individual approval notices likewise recheck current membership and binding before sending.
+Configuration Auto sync first discovers a deduplicated clan inventory from fresh profiles of current linked human server members. Whitelist/blacklist inputs filter that inventory, with blacklist precedence; they do not supply new clans independently. Discovery completes and the roster/bindings are revalidated before provisioning up to ten selected clans. New roles use `TAG clan member` without parentheses, no added permissions, and public existence verification. Existing mappings are reused and exclusions never remove them. Autosync carries its config-role/session authorization callback through role logs and final summaries, rechecks snapshots after authorization awaits, and reauthorizes after summary delivery before recording success. Authorization loss aborts the run rather than becoming an ordinary per-clan failure.
+
+When an invite summary is needed, sync refreshes the server roster once and rechecks each pending member's approval role and identity binding before publishing. After final authorization, intersect that roster with current cached members and use their current roles, so Gateway departures/member replacements during authorization cannot publish stale invites. A failed roster refresh prevents publication and a successful-sync timestamp. Individual approval notices likewise recheck current membership and binding before sending.
 
 Persisted `role_jobs` coalesce to one job per guild/member. Enqueue unions current managed roles, explicitly supplied obsolete roles and roles remaining in an older job; replaces its UUID version; resets retry state; preserves its original creation time; and never lowers existing priority. Unlink/ownership cleanup uses elevated priority 10. Each successful cleanup turn makes at most one actual role write, persists remaining roles, then lets other work compete. Obsolete ranks are revoked before grants. Missing members (`10007`) and absent guilds finish the cleanup job; transient failures retain it.
 

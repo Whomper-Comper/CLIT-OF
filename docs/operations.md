@@ -126,11 +126,13 @@ npm start
 
 The module graph opens the database and performs backed-up migration initialization before the entry point finishes validation and Discord login. A startup with invalid credentials can therefore still create database directories or migration snapshots. Avoid using a production `DB_PATH` for exploratory imports and scripts.
 
-After Discord emits `ClientReady`, the bot logs `[Bot] Ready! Logged in as ...`, sets its activity, starts the clan scheduler and history collector, then publishes the optional readiness marker. Clan due checks run every minute; the role cleanup worker checks every 250 ms and also starts immediately. History collection starts immediately and ticks every minute, subject to its persisted settings, budgets, and backoffs.
+After Discord emits `ClientReady`, the bot logs `[Bot] Ready! Logged in as ...`, sets its activity, starts the clan scheduler, history collector, community service, lobby feed and lobby worker, then publishes the optional readiness marker. Clan due checks run every minute; the role cleanup worker checks every 250 ms and also starts immediately. History collection starts immediately and ticks every minute, subject to its persisted settings, budgets, and backoffs. A late ready event during shutdown is ignored.
 
 The marker proves that this process reached Discord readiness and started background services. It does **not** prove a complete sync finished, OpenFront is healthy, every history job succeeded, or weekly messages can be sent.
 
-`SIGINT` and `SIGTERM` initiate shutdown: clear the process's readiness marker, stop clan timers, await the active history collector, destroy the Discord client, close SQLite, and exit. A failed login clears readiness and performs cleanup with a failing exit code. A forced kill or power loss may leave an old marker; deployment rejects markers with the wrong PID, SHA, or start time.
+`SIGINT` and `SIGTERM` initiate one shared graceful shutdown: reject new event admission, clear the process's readiness marker, stop every service, and drain admitted handlers/workers before destroying Discord and closing SQLite. Queued role writes are cancelled; already-issued writes settle and retain their cleanup progress/retry state for restart. Login failure uses the same cleanup with a failing exit code. Concurrent signals never close storage twice, and cleanup failures do not prevent independent services from stopping.
+
+Shutdown duration depends on outstanding external operations; there is no forced-close timeout inside the bot. It does not force an immediate process exit while role/checkpoint work remains active. A forced kill or power loss can still interrupt work and leave an old marker; deployment rejects markers with the wrong PID, SHA, or start time. Restart creates new worker instances; a stopped clan service is not reusable.
 
 ## 5. npm command reference
 

@@ -32,7 +32,6 @@ export class LobbyFeed {
   private stopped = true;
   private generation = 0;
   private failures = 0;
-  private connecting: Promise<void> | null = null;
   private controller: AbortController | null = null;
   private readonly now: () => number;
   status = "Lobby feed has not connected yet.";
@@ -134,11 +133,7 @@ export class LobbyFeed {
     this.status = "Lobby feed stopped.";
   }
   private launch(): void {
-    this.connecting = this.connect()
-      .catch(() => {})
-      .finally(() => {
-        this.connecting = null;
-      });
+    void this.connect().catch(() => {});
   }
   private schedule(error: unknown): void {
     this.current = null;

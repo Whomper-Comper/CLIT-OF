@@ -33,7 +33,9 @@ Install only when needed. Set isolated test environment values before importing 
 | Area | Start here |
 | --- | --- |
 | Commands, private controls and reports | `src/commands/`, `src/reporting.ts`, `src/historyReports.ts` |
+| Configuration/statistics presentation | `configViews.ts`/`configTypes.ts` and `statsViews.ts`/`statsTypes.ts` in `src/commands/`; controllers own storage, sessions and graph caches |
 | Identity, roles and paced reconciliation | `src/db.ts`, `src/roles.ts`, `src/clanSync.ts`, `src/queues.ts` |
+| Event admission and graceful shutdown | `src/runtimeLifecycle.ts`, wired by `src/index.ts`; drain admitted handlers and service stops before closing storage |
 | API validation, caches and statistics | `src/api.ts`, `src/playerStats.ts`, `src/playerAnalytics.ts` |
 | Stored history, ratings and collection | `src/historyStore.ts`, `src/historyCollector.ts` |
 | Events, availability, milestones, bingo and duels | `src/community/` and their command handlers |

@@ -1,4 +1,4 @@
-import { ChatInputCommandInteraction, EmbedBuilder, escapeMarkdown, MessageFlags } from "discord.js";
+import { ChatInputCommandInteraction, EmbedBuilder, MessageFlags } from "discord.js";
 import { CommandLimits, MemberLocks } from "../queues.js";
 import { resolveOpenFrontId, extractDiscordId } from "../utils.js";
 import { db, type LinkedUser } from "../db.js";
@@ -29,9 +29,7 @@ export function playerId(input: string): string {
   return id;
 }
 
-export const shortText = (value: string, length = 100) => value.length > length ? value.slice(0, length - 1) + "…" : value;
-export const label = (value: string) => escapeMarkdown(shortText(value, 80)).replace(/[\r\n]/g, " ");
-export const profileLink = (id: string, name = id) => `[${label(name)}](https://openfront.io/player/${encodeURIComponent(id)})`;
+export { shortText, label, profileLink } from "./formatting.js";
 
 export function pageOf<T>(items: T[], page: number, size: number): { items: T[]; footer: string } {
   const pages = Math.max(1, Math.ceil(items.length / size));
