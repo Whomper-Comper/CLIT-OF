@@ -1,11 +1,11 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, InteractionContextType, ModalBuilder, SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, type ChatInputCommandInteraction, type Interaction } from "discord.js";
+import { ActionRowBuilder, EmbedBuilder, InteractionContextType, SlashCommandBuilder, StringSelectMenuBuilder, type ChatInputCommandInteraction, type Interaction } from "discord.js";
 import { db as defaultDatabase, type BotDatabase } from "../db.js";
 import { CommandError, privateReply } from "./support.js";
 import { assertCommunityBinding, hasCommunityOfficerRole, requireCommunityOfficer } from "../community/access.js";
 import { communitySessions, type CommunitySessions, type PrivateCommunitySession } from "../community/sessions.js";
 import type { EventDraftInput, EventRecord } from "../community/events.js";
 import { resolveEventStart } from "../community/time.js";
-import { safe, button, renderEvent } from './eventViews.js';
+import { safe, renderEvent, renderEventManagement, renderEventModal } from './eventViews.js';
 import { actionOption, commandAction, type CommandActions } from './actions.js';
 export { renderEvent } from './eventViews.js';
 interface MenuData {
@@ -48,23 +48,7 @@ export function createEventCommand(dependencies: Dependencies = {}) {
   };
   function menu(session: PrivateCommunitySession, e: EventRecord) {
     const data = session.data as MenuData;
-    const jobs = store.deliveryJobs(e.guildId, e.id);
-    const embed = new EmbedBuilder().setColor(0x5865f2).setTitle('Event management · Private').setDescription(`**${safe(e.title)}**\n${data.interpretation ?? `UTC ${new Date(e.startAt).toISOString()} (UTC+00:00)`}\n<t:${Math.floor(e.startAt / 1000)}:F>\n${e.capacity} seats · ${e.durationMinutes} minutes · ${e.status}\nEvent ID: \`${e.id}\`\n${safe(e.description)}`)
-      .setFooter({ text: `Revision ${e.revision} · Confirm the interpreted date before publishing · Menu expires in 10 minutes` });
-    if (jobs.length) {
-      embed.addFields({ name: 'Delivery status', value: jobs.map(j => `${j.kind}: ${j.status}${j.lastError ? ` · ${safe(j.lastError).slice(0, 150)}` : ''}`).join('\n') });
-    }
-    return {
-      embeds: [embed],
-      components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
-        button(`evtmenu:${session.id}:publish`, 'Publish', e.status !== 'draft', ButtonStyle.Success),
-        button(`evtmenu:${session.id}:details`, 'Edit details'),
-        button(`evtmenu:${session.id}:squads`, 'Edit squads'),
-        button(`evtmenu:${session.id}:move`, 'Move member'),
-        button(`evtmenu:${session.id}:retry`, 'Retry / reconcile', !jobs.some(j => ['paused', 'failed', 'needs_review'].includes(j.status))),
-      )],
-      allowedMentions: { parse: [] as never[] }
-    };
+    return renderEventManagement(session.id, e, store.deliveryJobs(e.guildId, e.id), data.interpretation);
   }
   async function openMenu(i: Interaction, e: EventRecord, interpretation?: string): Promise<void> {
     if (!('editReply' in i)) {
@@ -119,13 +103,6 @@ export function createEventCommand(dependencies: Dependencies = {}) {
       }
     }
     return new Set([...roster.values()].filter(m => !m.user.bot).map(m => m.id));
-  }
-  function modal(session: PrivateCommunitySession, title: string, fields: [string, string, string, number][]): ModalBuilder {
-    const m = new ModalBuilder().setTitle(title).setCustomId(`evtmenu:${session.id}:save`);
-    for (const [id, label, value, max] of fields) {
-      m.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setValue(value).setStyle(max > 100 ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(true).setMaxLength(max)));
-    }
-    return m;
   }
   return {
     data: new SlashCommandBuilder().setName('event').setDescription('Create and join team events').setContexts(InteractionContextType.Guild)
@@ -357,16 +334,16 @@ export function createEventCommand(dependencies: Dependencies = {}) {
           data: { ...data }
         }, now());
         if (action === 'squads') {
-          await i.showModal(modal(child, 'Edit squads', [
+          await i.showModal(renderEventModal(child.id, 'Edit squads', [
             ['capacity', 'Total event capacity (1–100)', String(e.capacity), 3],
             ['squads', 'id | name | capacity; - clears all squads', e.squads.map(s => `${s.id} | ${s.name} | ${s.capacity}`).join('\n') || '-', 2000]
           ]));
         }
         else if (action === 'move') {
-          await i.showModal(modal(child, 'Move member', [['member', 'Discord member ID', '', 20], ['squad', 'Destination squad ID', '', 32]]));
+          await i.showModal(renderEventModal(child.id, 'Move member', [['member', 'Discord member ID', '', 20], ['squad', 'Destination squad ID', '', 32]]));
         }
         else {
-          await i.showModal(modal(child, 'Edit event', [
+          await i.showModal(renderEventModal(child.id, 'Edit event', [
             ['title', 'Title', e.title, 100], ['description', 'Description (- for empty)', e.description || '-', 1000], ['schedule', 'Local YYYY-MM-DD HH:mm | IANA zone | offset', `${new Date(e.startAt).toISOString().slice(0, 16).replace('T', ' ')} | UTC | +00:00`, 150],
             ['limits', 'Capacity, duration minutes, reminder lead', `${e.capacity}, ${e.durationMinutes}, ${e.reminderMinutes}`, 40]
           ]));

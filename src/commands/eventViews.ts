@@ -1,4 +1,5 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, escapeMarkdown } from "discord.js";
+import type { DeliveryJob } from "../community/types.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, escapeMarkdown } from "discord.js";
 import type { EventParticipants, EventRecord, EventSignup } from "../community/events.js";
 
 export const safe = (value: string) => escapeMarkdown(value).replace(/@/g, '＠');
@@ -73,4 +74,33 @@ export function renderEvent(
       ),
     ],
   };
+}
+
+
+/** Render prepared data without storage or session access. */
+export function renderEventManagement(sessionId: string, e: EventRecord,
+  jobs: readonly Pick<DeliveryJob, 'kind' | 'status' | 'lastError'>[], interpretation?: string) {
+  const embed = new EmbedBuilder().setColor(0x5865f2).setTitle('Event management · Private').setDescription(`**${safe(e.title)}**\n${interpretation ?? `UTC ${new Date(e.startAt).toISOString()} (UTC+00:00)`}\n<t:${Math.floor(e.startAt / 1000)}:F>\n${e.capacity} seats · ${e.durationMinutes} minutes · ${e.status}\nEvent ID: \`${e.id}\`\n${safe(e.description)}`)
+    .setFooter({ text: `Revision ${e.revision} · Confirm the interpreted date before publishing · Menu expires in 10 minutes` });
+  if (jobs.length) {
+    embed.addFields({ name: 'Delivery status', value: jobs.map(j => `${j.kind}: ${j.status}${j.lastError ? ` · ${safe(j.lastError).slice(0, 150)}` : ''}`).join('\n') });
+  }
+  return {
+    embeds: [embed],
+    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+      button(`evtmenu:${sessionId}:publish`, 'Publish', e.status !== 'draft', ButtonStyle.Success),
+      button(`evtmenu:${sessionId}:details`, 'Edit details'),
+      button(`evtmenu:${sessionId}:squads`, 'Edit squads'),
+      button(`evtmenu:${sessionId}:move`, 'Move member'),
+      button(`evtmenu:${sessionId}:retry`, 'Retry / reconcile', !jobs.some(j => ['paused', 'failed', 'needs_review'].includes(j.status))),
+    )],
+    allowedMentions: { parse: [] as never[] }
+  };
+}
+export function renderEventModal(sessionId: string, title: string, fields: [string, string, string, number][]): ModalBuilder {
+  const m = new ModalBuilder().setTitle(title).setCustomId(`evtmenu:${sessionId}:save`);
+  for (const [id, label, value, max] of fields) {
+    m.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setValue(value).setStyle(max > 100 ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(true).setMaxLength(max)));
+  }
+  return m;
 }

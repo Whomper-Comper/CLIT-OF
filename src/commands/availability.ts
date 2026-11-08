@@ -1,9 +1,10 @@
+import { DAYS, clock, renderAvailability } from "./availabilityViews.js";
 import { randomUUID } from "node:crypto";
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, InteractionContextType, ModalBuilder,
-  SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+  SlashCommandBuilder, TextInputBuilder, TextInputStyle,
   type ChatInputCommandInteraction, type Interaction } from "discord.js";
 import { db as defaultDatabase, type BotDatabase } from "../db.js";
-import { CommandError, label, privateReply, throttle } from "./support.js";
+import { CommandError, privateReply, throttle } from "./support.js";
 import { requireCommunityOfficer,hasCommunityOfficerRole } from "../community/access.js";
 import { communitySessions, type CommunitySessions, type PrivateCommunitySession } from "../community/sessions.js";
 import type { LocalWindow, MemberAvailability } from "../community/availability.js";
@@ -19,8 +20,6 @@ const ACTIONS = {
   suggest: { optional: ['duration'] },
 } satisfies CommandActions;
 
-const DAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
-const clock=(minute:number)=>`${String(Math.floor(minute/60)).padStart(2,"0")}:${String(minute%60).padStart(2,"0")}`;
 function minute(value:string):number {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new CommandError("Enter a local time as HH:mm, from 00:00 to 23:59.");
   const [hour,min]=value.split(":").map(Number);return hour*60+min;
@@ -45,28 +44,13 @@ export function createAvailabilityCommand(dependencies:Dependencies={}) {
     const windows=existing?current!.windows.map(value=>value.id===existing?window:value):[...(current?.windows??[]),window];
     return database.community.availability.save({guildId,discordId,timezone:timezone??current!.timezone,windows},expected??current?.revision??0,now());
   }
-  function menu(session:PrivateCommunitySession,member:MemberAvailability|null) {
-    const data=session.data as ViewData, windows=member?.windows??[],pages=Math.max(1,Math.ceil(windows.length/7));
-    data.page=Math.min(data.page,pages-1);
-    const visible=windows.slice(data.page*7,data.page*7+7);
-    if (!visible.some(window=>window.id===data.selected)) data.selected=visible[0]?.id??null;
-    const description=visible.map(window=>`**${DAYS[window.weekday]}** ${clock(window.startMinute)}–${clock(window.endMinute)}${window.endMinute<window.startMinute?" (next day)":""}\nWindow: \`${window.id}\``).join("\n\n");
-    const embed=new EmbedBuilder().setColor(0x5865f2).setTitle("Weekly availability")
-      .setDescription(description||"No weekly windows saved. Use /availability action:set to add one.")
-      .setFooter({text:`${member?label(member.timezone):"Timezone not set"} · Page ${data.page+1}/${pages} · Private menu expires in 10 minutes`});
-    const components:(ActionRowBuilder<ButtonBuilder>|ActionRowBuilder<StringSelectMenuBuilder>)[]=[];
-    const editable=data.targetId===session.ownerId;
-    if (editable && visible.length) components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder()
-      .setCustomId(`availability:${session.id}:select`).setPlaceholder("Choose a window to edit or delete")
-      .addOptions(visible.map(window=>({label:`${DAYS[window.weekday]} ${clock(window.startMinute)}–${clock(window.endMinute)}`,value:window.id,default:window.id===data.selected})))));
-    const buttons=new ActionRowBuilder<ButtonBuilder>();
-    for (const [action,text,disabled] of [["previous","Previous",data.page===0],["next","Next",data.page>=pages-1],
-      ...(editable?[["edit","Edit window",!data.selected],["delete","Delete window",!data.selected]]:[])] as [string,string,boolean][]) {
-      buttons.addComponents(new ButtonBuilder().setCustomId(`availability:${session.id}:${action}`).setLabel(text)
-        .setStyle(action==="delete"?ButtonStyle.Danger:ButtonStyle.Secondary).setDisabled(disabled));
-    }
-    components.push(buttons);
-    return {embeds:[embed],components,allowedMentions:{parse:[] as never[]}};
+  function menu(session: PrivateCommunitySession, member: MemberAvailability | null) {
+    const data = session.data as ViewData;
+    const windows = member?.windows ?? [];
+    data.page = Math.min(data.page, Math.max(1, Math.ceil(windows.length / 7)) - 1);
+    const visible = windows.slice(data.page * 7, data.page * 7 + 7);
+    if (!visible.some(window => window.id === data.selected)) data.selected = visible[0]?.id ?? null;
+    return renderAvailability(session.id, data.targetId === session.ownerId, data, member);
   }
   return {
     data: new SlashCommandBuilder().setName('availability').setDescription('Save weekly playing times and find shared sessions')

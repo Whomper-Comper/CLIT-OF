@@ -1,5 +1,5 @@
-import { ChatInputCommandInteraction, SlashCommandBuilder } from "discord.js";
-import { ClanSyncService } from "../clanSync.js";
+import type { AutocompleteInteraction, Interaction, ChatInputCommandInteraction, SlashCommandBuilder } from "discord.js";
+import type { ClanSyncService } from "../clanSync.js";
 import { linkCommand } from "./link.js";
 import { unlinkCommand } from "./unlink.js";
 import { whoisCommand } from "./whois.js";
@@ -20,7 +20,30 @@ import { duelCommand } from './duel.js';
 interface BotCommand {
   data: Pick<SlashCommandBuilder, "name" | "toJSON">;
   execute(interaction: ChatInputCommandInteraction, sync: ClanSyncService): Promise<void>;
+  handleInteraction?(interaction: Interaction): Promise<boolean>;
+  autocomplete?(interaction: AutocompleteInteraction): Promise<void>;
 }
-export const commands: BotCommand[] = [linkCommand, unlinkCommand, whoisCommand, statsCommand, clanCommand, configCommand, debugCommand, diceCommand, availabilityCommand, eventCommand, onboardingCommand, wheelCommand, milestonesCommand, bingoCommand, duelCommand];
-commands.push(lobbyCommand);
-export const commandsByName = new Map(commands.map((command) => [command.data.name, command]));
+interface CommunityCommand extends BotCommand {
+  handleInteraction(interaction: Interaction): Promise<boolean>;
+}
+interface CommunityCommandEntry { command: CommunityCommand; communityOrder: number }
+type CommandEntry = CommunityCommandEntry | { command: BotCommand; communityOrder?: never };
+
+// Slash registration order and component precedence are deliberately independent.
+const registry: CommandEntry[] = [
+  { command: linkCommand }, { command: unlinkCommand }, { command: whoisCommand },
+  { command: statsCommand }, { command: clanCommand }, { command: configCommand },
+  { command: debugCommand }, { command: diceCommand },
+  { command: availabilityCommand, communityOrder: 2 },
+  { command: eventCommand, communityOrder: 1 },
+  { command: onboardingCommand, communityOrder: 3 },
+  { command: wheelCommand, communityOrder: 4 },
+  { command: milestonesCommand, communityOrder: 5 },
+  { command: bingoCommand, communityOrder: 6 },
+  { command: duelCommand, communityOrder: 7 },
+  { command: lobbyCommand, communityOrder: 0 },
+];
+export const commands = registry.map(entry => entry.command);
+export const commandsByName = new Map(commands.map(command => [command.data.name, command]));
+export const communityCommands = registry.filter((entry): entry is CommunityCommandEntry => entry.communityOrder !== undefined)
+  .sort((a, b) => a.communityOrder - b.communityOrder).map(entry => entry.command);

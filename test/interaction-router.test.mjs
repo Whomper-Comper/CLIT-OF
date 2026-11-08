@@ -16,6 +16,40 @@ const { milestonesCommand } = await import("../dist/commands/milestones.js");
 const { defaultBingoObjectives } = await import("../dist/community/bingo.js");
 const { communitySessions } = await import("../dist/community/sessions.js");
 const route = client.listeners(Events.InteractionCreate)[0];
+test('registry preserves registration and community dispatch order', async () => {
+  const { commands, communityCommands } = await import('../dist/commands/index.js');
+  assert.deepEqual(commands.map(c => c.data.name), ['link', 'unlink', 'whois', 'stats', 'clan', 'config', 'debug', 'dice', 'availability', 'event', 'onboarding', 'wheel', 'milestones', 'bingo', 'duel', 'lobby']);
+  assert.equal(commandsByName.size, commands.length);
+  assert.deepEqual(communityCommands?.map(c => c.data.name), ['lobby', 'event', 'availability', 'onboarding', 'wheel', 'milestones', 'bingo', 'duel']);
+});
+
+test('central routing awaits registry autocomplete and stops dispatch', async () => {
+  const command = commandsByName.get('lobby');
+  const original = command.autocomplete;
+  const calls = [];
+  command.autocomplete = async () => { await Promise.resolve(); calls.push('autocomplete'); };
+  try {
+    await route(interaction({ isAutocomplete: () => true, commandName: 'lobby' }));
+    assert.deepEqual(calls, ['autocomplete']);
+  } finally { command.autocomplete = original; }
+});
+
+test('community routing awaits handlers and stops at the first match', async () => {
+  const { communityCommands } = await import('../dist/commands/index.js');
+  const originals = communityCommands.map(c => c.handleInteraction);
+  const calls = [];
+  communityCommands.forEach((command, index) => {
+    command.handleInteraction = async () => {
+      await Promise.resolve();
+      calls.push(command.data.name);
+      return index === 1;
+    };
+  });
+  try {
+    assert.equal(await handleCommunityInteraction(interaction()), true);
+    assert.deepEqual(calls, ['lobby', 'event']);
+  } finally { communityCommands.forEach((c, n) => { c.handleInteraction = originals[n]; }); }
+});
 after(async () => { await client.destroy(); db.close(); mock.restoreAll(); });
 
 test('actual interaction event dispatches saved duel consent through the complete community chain', async () => {

@@ -20,7 +20,6 @@ import { commandErrorMessage } from "./commands/errorMessages.js";
 import { clearDeploymentHealth, writeDeploymentHealth } from "./deploymentHealth.js";
 import { createCommunityService } from "./community/runtime.js";
 import { handleCommunityInteraction } from "./community/interactions.js";
-import { lobbyCommand } from "./commands/lobby.js";
 import { lobbyFeed } from "./lobby/feed.js";
 import { LobbyWorker } from "./lobby/worker.js";
 import { RuntimeLifecycle } from "./runtimeLifecycle.js";
@@ -101,9 +100,12 @@ client.on(Events.GuildMemberUpdate, (oldMember, newMember) => lifecycle.run(asyn
 // Keep command and component failures inside the Discord event boundary.
 client.on(Events.InteractionCreate, (interaction) => lifecycle.run(async () => {
   try {
-    if (interaction.isAutocomplete?.() && interaction.commandName === "lobby") {
-      await lobbyCommand.autocomplete(interaction);
-      return;
+    if (interaction.isAutocomplete?.()) {
+      const command = commandsByName.get(interaction.commandName);
+      if (command?.autocomplete) {
+        await command.autocomplete(interaction);
+        return;
+      }
     }
     if (await handleCommunityInteraction(interaction)) return;
     if (await handleConfigInteraction(interaction, clanSyncService)) return;
