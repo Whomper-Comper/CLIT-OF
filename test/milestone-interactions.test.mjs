@@ -137,10 +137,11 @@ test('configuration permits empty thresholds and deliberately retries paused dia
     assert.equal(f.db.community.deliveries.get(job.id).status, 'cancelled');
   } finally { await f.close(); }
 });
-test('command registry exposes server-only milestones and rejects DMs', async () => {
+test('disabled milestones stay unregistered while the dormant definition remains server-only', async () => {
   const { commands } = await import('../dist/commands/index.js');
-  const entry = commands.find(c => c.data.name === 'milestones');
-  assert.deepEqual(entry.data.toJSON().contexts, [0]);
+  const { milestonesCommand } = await import('../dist/commands/milestones.js');
+  assert.equal(commands.some(c => c.data.name === 'milestones'), false);
+  assert.deepEqual(milestonesCommand.data.toJSON().contexts, [0]);
   const f = milestoneFixture();
   try {
     await assert.rejects(command(f).execute({ ...interaction(f, 'view'), guild: null, guildId: null }), /server/i);

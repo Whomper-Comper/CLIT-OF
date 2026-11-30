@@ -16,12 +16,11 @@ import { HistoryCollector } from "./historyCollector.js";
 import { buildWeeklyReport } from "./historyReports.js";
 import { handleConfigInteraction } from "./commands/config.js";
 import { handleStatsInteraction } from "./commands/stats.js";
+import { handleWhoisInteraction } from "./commands/whois.js";
 import { commandErrorMessage } from "./commands/errorMessages.js";
 import { clearDeploymentHealth, writeDeploymentHealth } from "./deploymentHealth.js";
 import { createCommunityService } from "./community/runtime.js";
 import { handleCommunityInteraction } from "./community/interactions.js";
-import { lobbyFeed } from "./lobby/feed.js";
-import { LobbyWorker } from "./lobby/worker.js";
 import { RuntimeLifecycle } from "./runtimeLifecycle.js";
 
 validateConfig();
@@ -36,7 +35,6 @@ const client = new Client({
 
 const clanSyncService = new ClanSyncService(client);
 const communityService = createCommunityService(client, db, openfrontApi);
-const lobbyWorker = new LobbyWorker(client, db.community.lobbies, lobbyFeed);
 const historyCollector = new HistoryCollector(client, db, openfrontApi, {
   buildWeeklyReport: async (guildId, start, end) => {
     const guild = client.guilds.cache.get(guildId);
@@ -45,8 +43,8 @@ const historyCollector = new HistoryCollector(client, db, openfrontApi, {
   },
 });
 const lifecycle = new RuntimeLifecycle({
-  stop: [clearDeploymentHealth, () => clanSyncService.stop(), () => lobbyFeed.stop(),
-    () => lobbyWorker.stop(), () => historyCollector.stop(), () => communityService.stop()],
+  stop: [clearDeploymentHealth, () => clanSyncService.stop(),
+    () => historyCollector.stop(), () => communityService.stop()],
   destroy: () => client.destroy(),
   close: () => db.close(),
   onError: error => console.error("[Bot] Runtime lifecycle failure:", error),
@@ -61,8 +59,6 @@ client.once(Events.ClientReady, (c) => lifecycle.run(() => {
   clanSyncService.startScheduler();
   historyCollector.start();
   communityService.start();
-  lobbyFeed.start();
-  lobbyWorker.start();
   writeDeploymentHealth();
 }));
 
@@ -110,6 +106,7 @@ client.on(Events.InteractionCreate, (interaction) => lifecycle.run(async () => {
     if (await handleCommunityInteraction(interaction)) return;
     if (await handleConfigInteraction(interaction, clanSyncService)) return;
     if (await handleStatsInteraction(interaction)) return;
+    if (await handleWhoisInteraction(interaction)) return;
     if (!interaction.isChatInputCommand()) return;
 
     const command = commandsByName.get(interaction.commandName);

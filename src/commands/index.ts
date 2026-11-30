@@ -7,14 +7,10 @@ import { statsCommand } from "./stats.js";
 import { clanCommand } from "./clan.js";
 import { configCommand } from "./config.js";
 import { debugCommand } from "./debug.js";
-import { lobbyCommand } from "./lobby.js";
 import { diceCommand } from "./dice.js";
 import { availabilityCommand } from "./availability.js";
 import { eventCommand } from "./event.js";
 import { onboardingCommand } from "./onboarding.js";
-import { wheelCommand } from "./wheel.js";
-import { milestonesCommand } from "./milestones.js";
-import { bingoCommand } from './bingo.js';
 import { duelCommand } from './duel.js';
 
 interface BotCommand {
@@ -37,12 +33,10 @@ const registry: CommandEntry[] = [
   { command: availabilityCommand, communityOrder: 2 },
   { command: eventCommand, communityOrder: 1 },
   { command: onboardingCommand, communityOrder: 3 },
-  { command: wheelCommand, communityOrder: 4 },
-  { command: milestonesCommand, communityOrder: 5 },
-  { command: bingoCommand, communityOrder: 6 },
   { command: duelCommand, communityOrder: 7 },
-  { command: lobbyCommand, communityOrder: 0 },
 ];
+// /wheel, /milestones, /bingo and /lobby are disabled so the bot focuses on identity linking.
+// Their modules and saved data remain; see disabledFeatures.ts for stale-control replies.
 export const commands = registry.map(entry => entry.command);
 export const commandsByName = new Map(commands.map(command => [command.data.name, command]));
 export const communityCommands = registry.filter((entry): entry is CommunityCommandEntry => entry.communityOrder !== undefined)

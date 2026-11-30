@@ -10,7 +10,7 @@ Coverage reports, weekly recaps and history collection use shared current-human 
 
 **Clans → Auto sync** discovers clans from fresh profiles of currently linked human members in the server. Optional whitelist and blacklist fields filter those discovered clans; blacklist wins. New mappings use permission-free roles named `TAG clan member`. Command registration, community routing and autocomplete share a typed registry. Configuration, statistics, event management and availability menus use separate views, and graceful shutdown drains admitted work before closing SQLite.
 
-**Architecture/version note:** the same bot code supports Linux x86-64 and ARM64 under Node; install the runtime and dependencies for the destination architecture. There is no separate ARM feature version. ANT has not been enabled, and the published performance measurements are local Node/Windows x64 results, not ANT or Oracle ARM benchmarks. See the [verified compatibility matrix](docs/oracle-arm.md#version-and-architecture-compatibility) for tested versions and limits.
+**Architecture/version note:** the same bot code supports Linux x86-64 and ARM64 under Node; install the runtime and dependencies for the destination architecture. There is no separate ARM feature version. ANT has not been enabled: ANT 17 adds `node:sqlite` and `crypto.randomInt`, but its `Intl.DateTimeFormat` still ignores time zones (see the [runtime assessment](docs/ant-sqlite.md#ant-17-review-30-november-2026)), and the published performance measurements are local Node/Windows x64 results, not ANT or Oracle ARM benchmarks. See the [verified compatibility matrix](docs/oracle-arm.md#version-and-architecture-compatibility) for tested versions and limits.
 
 ## Documentation
 
@@ -42,8 +42,11 @@ Start with the guide for your role. The detailed references describe the impleme
 - Provides private role-restricted debug status and JSON link exports.
 - Rolls secure independent dice with animation, totals, and critical min/max results for dice with at least three sides.
 - Coordinates clan nights with local availability, squad signups, reserves, opt-in reminders and newcomer checklists.
-- Watches live OpenFront lobbies with saved filters, sends DMs with a server-ping fallback, and stops unless the player continues within three minutes.
-- Adds curated hosting challenges, optional milestone announcements, shared bingo with officer-reviewed claims and consent-based dice duels.
+- Runs consent-based dice duels.
+
+### Disabled features
+
+The bot is streamlined around identity linking and clan roles. `/bingo`, `/wheel`, `/milestones` and `/lobby` are removed from the command registry, and their background work (bingo evidence refresh, milestone polling/announcements, the live lobby feed and alert delivery) is not started. Their source modules, schema and saved data remain, so the features can be re-enabled by restoring their registry entries and worker wiring. Buttons on old bingo cards, wheel spins, milestone menus and lobby alerts receive a private "feature disabled" notice. Pending bingo/milestone deliveries are paused rather than sent. Re-register commands in each scope to remove the disabled commands from Discord. Availability registration and overlap suggestions stay enabled.
 
 ## Quick start for hosting
 
@@ -124,32 +127,28 @@ The role and tag are examples. The [administration guide](docs/server-administra
 
 ## Command overview
 
-Discord commands below use named options. Multi-action commands use a required `action` choice: for example `/clan action:recent`, `/bingo action:view`, and `/event action:list`. This also applies to `/availability`, `/onboarding`, `/wheel`, `/milestones`, `/lobby`, and `/debug`.
+Discord commands below use named options. Multi-action commands use a required `action` choice: for example `/clan action:recent`, `/availability action:suggest`, and `/event action:list`. This also applies to `/onboarding` and `/debug`.
 
 | Command | Purpose |
 |---|---|
 | `/link` | Verify your bot-wide identity using exactly one public ID/profile URL or Identity Token |
 | `/unlink` | Remove your verified and server-only links and queue role cleanup |
-| `/whois` | Look up exactly one Discord user or public OpenFront account |
+| `/whois` | Look up exactly one Discord user or public OpenFront account; long clan lists are paged |
 | `/stats` | Browse one account's statistics, lifetime buildings, recorded games, and observed ranked ratings |
 | `/dice` | Roll 1–25 dice with 1–1000 sides; defaults to one six-sided die |
 | `/event` | Publish sessions, choose squads, join confirmed/reserve places and opt into reminders |
 | `/availability` | Privately save weekly local windows and publicly suggest overlap counts |
 | `/onboarding` | Follow a private newcomer checklist or review the officer follow-up queue |
-| `/wheel` | Spin curated map/settings packages for a human host; officers edit presets |
-| `/milestones` | View exact public Team milestones privately; configure opt-in announcements |
-| `/bingo` | Share a persistent board using retained observations and private manual claims |
 | `/duel opponent:@member` | Invite a current server member to a public, consent-based D6 duel |
-| `/lobby` | Save lobby filters and receive DM alerts with fallback pings and three-minute continuation |
 | `/config` | Open private server configuration |
 | `/clan` | Set up clans, sync, inspect pending approvals/rosters/audits/coverage/health, manage server links, or view history/recaps |
 | `/debug` | Inspect status, export current member links, or change verbose/private-reply settings using a separate debug role |
 
 See the [complete command reference](docs/commands.md) for every input and action.
 
-The registry contains 16 commands: the original eight, seven community commands, and the server-only lobby command. Community officers use the manager role or configured clan officer/leader roles; milestone announcement settings require configuration access (Manage Server or manager role). Existing clan/debug access stays independent.
+The registry contains 12 commands: the original eight plus four community commands (`/availability`, `/event`, `/onboarding`, `/duel`). `/bingo`, `/wheel`, `/milestones` and `/lobby` are [disabled](#disabled-features). Community officers use the manager role or configured clan officer/leader roles. Existing clan/debug access stays independent.
 
-For community setup, configure clan mappings, check destination permissions, then create an event or bingo draft in its intended channel. Availability, onboarding, wheel and duels need no collection toggle. Milestone announcements start disabled; enable and Save in `/milestones action:configure`. Automatic bingo game cells require enabled player-history collection and healthy deletion synchronization; manual claims and availability evidence remain usable independently. Events display Discord timestamps in each reader's local time, reminders are opt-in, and duels save their rolls before displaying results. See [community setup and recovery](docs/server-administration.md#community-release-setup).
+For community setup, configure clan mappings, check destination permissions, then create an event in its intended channel. Availability, onboarding and duels need no collection toggle. Events display Discord timestamps in each reader's local time, reminders are opt-in, and duels save their rolls before displaying results. See [community setup and recovery](docs/server-administration.md#community-release-setup).
 
 ### Identity examples
 

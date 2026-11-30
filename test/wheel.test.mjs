@@ -234,12 +234,16 @@ test('spin draft copies complete settings and instructions independently of late
   } finally { await f.close(); }
 });
 
-test('wheel is registered and community routing reaches its prefix without touching unrelated types', async () => {
+test('wheel is unregistered and community routing answers its stale prefix with the disabled notice', async () => {
   const { commandsByName } = await import('../dist/commands/index.js');
-  assert.equal(commandsByName.has('wheel'), true);
+  assert.equal(commandsByName.has('wheel'), false);
   const { handleCommunityInteraction } = await import('../dist/community/interactions.js');
-  await assert.rejects(handleCommunityInteraction({ customId: 'wheel:missing:save', isButton: () => true,
-    guild: { id: 'g' }, guildId: 'g', channelId: 'c', user: { id: 'u' }, message: { id: 'missing' } }), /reopen/i);
+  const replies = [];
+  assert.equal(await handleCommunityInteraction({ customId: 'wheel:missing:save', isButton: () => true, isRepliable: () => true,
+    guild: { id: 'g' }, guildId: 'g', channelId: 'c', user: { id: 'u' }, message: { id: 'missing' },
+    reply: async value => { replies.push(value); } }), true);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].content, /disabled/i);
 });
 
 test('draft rejects a session revoked or expired during fresh membership lookup without repeated fetches', async () => {

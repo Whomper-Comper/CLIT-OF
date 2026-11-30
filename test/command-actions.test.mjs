@@ -242,10 +242,10 @@ test('remaining legacy nested families still open their original private preview
   } finally { await f.close(); }
 });
 
-test('command registry retains exactly sixteen original roots', async () => {
+test('command registry exposes the twelve linking-focused roots and omits disabled features', async () => {
   const { commands } = await import('../dist/commands/index.js');
   assert.deepEqual(commands.map(c => c.data.name).sort(), [
     'link', 'unlink', 'whois', 'stats', 'clan', 'config', 'debug', 'dice',
-    'availability', 'event', 'onboarding', 'wheel', 'milestones', 'bingo', 'duel', 'lobby',
+    'availability', 'event', 'onboarding', 'duel',
   ].sort());
 });

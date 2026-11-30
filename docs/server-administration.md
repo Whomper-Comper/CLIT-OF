@@ -308,12 +308,16 @@ The access rules above come from `src/access.ts`; configuration validation from 
 
 ## Wheel preset administration
 
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
+
 Wheel management uses the community manager/officer/leader role rules. `/wheel action:presets`, `/wheel action:add`, `/wheel action:edit` and `/wheel action:remove` always open private controls. Each privileged action refreshes membership, rereads mapped roles and rejects stale revisions. The ordinary-reply privacy setting does not make these forms public. Preset removal requires an explicit confirmation; edits and enable/disable choices require **Save preset**.
 
 A preset is a complete compatible hosting package. Free For All must leave teams as `none`; Team requires a numeric team count or Duos, Trios, Quads, or Humans Vs Nations. Bots allow 0–400; nations allow `default`, `disabled`, or 1–400. Humans Vs Nations requires nations enabled even with zero bots. Normal/Compact map sizes, the four explicit supported maps and supported unit names are validated before preview/save. Extend these catalogs through a reviewed source change.
 
 Each guild starts with six editable presets once. Removing all of them intentionally leaves an empty wheel; disabled/empty wheels give actionable officer guidance. Server removal clears presets and their initialization marker. Existing public spins have their own message lifetime. An officer's private draft button snapshots the chosen map/settings/instructions and cannot publish or enroll members automatically.
 ## Milestone announcements
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 Open `/milestones action:configure` with Manage Server or the configured manager role. Announcements default to off. Choose a server text or announcement channel where the bot has View Channel, Send Messages, Embed Links and Read Message History, review the games/wins thresholds, enable announcements and Save. Channel selection and toggles are drafts until saved. Each privileged action freshly checks membership and configuration access, including after destination validation.
 
@@ -322,6 +326,8 @@ The default public Team lifetime thresholds are games 10/50/100/250/500 and wins
 Use the private delivery diagnostics and **Retry / reconcile** controls after fixing channel permissions. Uncertain sends reconcile bot-authored recovery markers; an unproven outcome stays reviewable. Saving new settings invalidates unsent deliveries captured under the old revision. Milestone enablement also keeps the account-deletion feed synchronized when match-history collection is off; an unhealthy or stale checkpoint pauses automatic polling and sending.
 
 ## Shared bingo administration
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 Community managers and configured clan officers/leaders manage `/bingo action:create`, `/bingo action:review` and `/bingo action:reset`; existing `/clan`, `/config` and `/debug` permissions are unchanged. Creation resumes the opener's own private draft. Review all 24 definitions, destination and optional UTC closing instant before publishing. After publication, definition changes require an explicitly confirmed reset. Reset archives the old board and cancels its pending publication/update/completion jobs; a replacement publication failure remains a recoverable draft.
 
@@ -353,6 +359,8 @@ Member departure removes pending consent and participant slots, retaining only m
 Unlink/replacement deletes account-derived milestone/bingo evidence and resets onboarding completion, while recurring availability, signups and account-independent duels survive. Departure removes availability/enrollment/active signups/pending claims and duel consent, and queues reserve promotion. Account deletion purges derived account evidence in every guild; disabling player-history collection clears automatic game evidence. Guild removal clears all community records. Saved Discord messages have their own lifetime and are not a substitute for current database/access checks.
 
 ## Lobby alert setup
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 A member with Manage Server or the configured manager role runs:
 
