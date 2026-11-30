@@ -1,4 +1,4 @@
-import { ChannelType, EmbedBuilder, Guild, PermissionFlagsBits } from "discord.js";
+import { ChannelType, EmbedBuilder, Guild, type GuildBasedChannel, PermissionFlagsBits } from "discord.js";
 import { db, GuildClanConfig, type LinkedUser } from "./db.js";
 import { OpenFrontApiError, openfrontApi, OpenFrontPlayerProfile } from "./api.js";
 import { clanDraft, configSnapshot, draftErrors } from "./setupConfig.js";
@@ -90,8 +90,14 @@ export async function buildCoverageReport(guild: Guild, configs: GuildClanConfig
   if (selected.items.length) embed.addFields(
     { name: "Current Clan Membership Checks", value: `${profiles.length} profiles checked successfully out of ${currentLinks.length} linked Discord members.${partial ? ` ${unavailable} unavailable; ${unexamined} not checked. Clan counts are partial.` : ""}` });
   if (!selected.items.length) embed.addFields({ name: "Clans", value: "No OpenFront clans are configured in this server." });
+  const clanCounts = new Map<string, number>();
+  for (const profile of profiles) {
+    const seen = new Set<string>();
+    for (const clan of profile.clans!) seen.add(clan.tag.toUpperCase());
+    for (const tag of seen) clanCounts.set(tag, (clanCounts.get(tag) ?? 0) + 1);
+  }
   for (const config of selected.items) {
-    const linked = profiles.filter((profile) => profile.clans!.some((clan) => clan.tag.toUpperCase() === config.clan_tag.toUpperCase())).length;
+    const linked = clanCounts.get(config.clan_tag.toUpperCase()) ?? 0;
     embed.addFields({ name: `[${label(config.clan_tag)}] Clan Members Linked`, value: `${linked} confirmed linked here. Full clan size is unavailable from the public API.` });
   }
   embed.setFooter({ text: `${selected.footer} · Public API results may be cached for up to 15 seconds.` });
@@ -128,13 +134,25 @@ export async function buildDoctorEmbeds(guild: Guild, configs: GuildClanConfig[]
   if (historyJobs.lastError) general.push(`History issue: ${label(shortText(historyJobs.lastError, 180))}`);
   general.push(`Elo history: ${historyJobs.eloObservations} retained observations${historyJobs.eloLastObservedAt ? `; last updated <t:${Math.floor(Date.parse(historyJobs.eloLastObservedAt)/1000)}:R>` : ""}.`);
   if (historyJobs.eloError) { general.push(`Elo issue: ${label(shortText(historyJobs.eloError, 180))}`); problems++; }
+  const channelIds = new Set<string>();
+  if (history.weekly_enabled && history.channel_id) channelIds.add(history.channel_id);
+  for (const config of selected.items) if (config.log_channel_id) channelIds.add(config.log_channel_id);
+  const fetchedChannels = new Map<string, { ok: true; channel: GuildBasedChannel | null } | { ok: false }>();
+  if (channelIds.size) {
+    await Promise.all([...channelIds].map(async (channelId) => {
+      try { fetchedChannels.set(channelId, { ok: true, channel: await guild.channels.fetch(channelId) }); }
+      catch { fetchedChannels.set(channelId, { ok: false }); }
+    }));
+  }
   if (history.weekly_enabled) {
-    try {
-      const channel = history.channel_id ? await guild.channels.fetch(history.channel_id) : null;
+    const result = history.channel_id ? fetchedChannels.get(history.channel_id) : { ok: true as const, channel: null };
+    if (!result || !result.ok) { general.push("✗ Could not access the weekly recap channel."); problems++; }
+    else {
+      const channel = result.channel;
       if (!channel || channel.type !== ChannelType.GuildText || !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory])) {
         general.push("✗ Weekly recap channel is unavailable or missing view/send/embed/read-history permissions."); problems++;
       } else general.push(`✓ Weekly recap channel: <#${history.channel_id}>; schedule zone ${history.timezone}.`);
-    } catch { general.push("✗ Could not access the weekly recap channel."); problems++; }
+    }
   }
   const sample = selected.items.find(config => /^[A-Z0-9]{2,5}$/.test(config.clan_tag));
   if (sample) {
@@ -169,13 +187,15 @@ export async function buildDoctorEmbeds(guild: Guild, configs: GuildClanConfig[]
       } else checks.push(`✓ ${name} role is available.`);
     }
     if (config.log_channel_id) {
-      try {
-        const channel = await guild.channels.fetch(config.log_channel_id);
+      const result = fetchedChannels.get(config.log_channel_id);
+      if (!result || !result.ok) { checks.push("✗ Could not check the log channel; check the bot's channel access."); problems++; }
+      else {
+        const channel = result.channel;
         if (!channel || channel.type !== ChannelType.GuildText) { checks.push("✗ The log channel was deleted or is not a server text channel."); problems++; }
         else if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
           checks.push("✗ The log channel needs View Channel, Send Messages and Embed Links permission."); problems++;
         } else checks.push("✓ Log channel is available and writable.");
-      } catch { checks.push("✗ Could not check the log channel; check the bot's channel access."); problems++; }
+      }
     } else checks.push("ℹ No log channel is configured.");
     const epoch = toEpochSeconds(config.last_sync_at);
     checks.push(epoch === null ? "ℹ No completed scheduled sync has been recorded." : `Last scheduled sync: <t:${epoch}:R>.`);

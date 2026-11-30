@@ -126,14 +126,19 @@ export function registerMilestoneWork(service: CommunityService, client: Client,
       if (!tick.takeRequest()) return;
       try {
         const roster = await guild.members.fetch({ withPresences: false });
-        const active = () => !tick.stopping() && milestoneHealth(db, clock()) &&
-          db.community.settings.get(guild.id).revision === saved.revision &&
-          db.community.settings.get(guild.id).milestonesEnabled;
+        const active = () => {
+          if (tick.stopping() || !milestoneHealth(db, clock())) return false;
+          const current = db.community.settings.get(guild.id);
+          return current.revision === saved.revision && current.milestonesEnabled;
+        };
         if (!active()) continue;
-        const candidates = db.getEffectiveLinks(guild.id).filter(link => {
+        const presentLinks = db.getEffectiveLinks(guild.id).filter(link => {
           const member = roster.get(link.discord_id);
-          return member && !member.user.bot && !db.history.isDeleted(link.openfront_id);
-        }).map(link => ({ guildId: guild.id, discordId: link.discord_id, publicId: link.openfront_id, linkedAt: link.linked_at }));
+          return member && !member.user.bot;
+        });
+        const deleted = db.history.deletedSet(presentLinks.map(link => link.openfront_id));
+        const candidates = presentLinks.filter(link => !deleted.has(link.openfront_id))
+          .map(link => ({ guildId: guild.id, discordId: link.discord_id, publicId: link.openfront_id, linkedAt: link.linked_at }));
         db.community.milestones.syncCandidates(guild.id, candidates, clock());
         const byId = new Map(candidates.map(binding => [binding.discordId, binding]));
         const freshIds = [...evidence].filter(([, proof]) => clock() >= proof.fetchedAt &&

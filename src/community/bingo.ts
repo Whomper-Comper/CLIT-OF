@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { CommandError } from '../commandError.js';
-import { DeliveryStore } from './deliveries.js';
+import { DeliveryStore, decodeDelivery } from './deliveries.js';
 import { withCommunityTransaction } from './transactions.js';
 import { bingoAvailabilityKey, bingoGameKey, collectBingoEvidence, type BingoEvidence } from './bingoEvidence.js';
-import { initializeBingoGenerations, currentBingoGeneration, writeBingoEvidence, bingoGenerationProgress } from './bingoGenerations.js';
+import { initializeBingoGenerations, currentBingoGeneration, bingoEvidenceWriter, bingoGenerationProgress } from './bingoGenerations.js';
 import type { MemberAvailability } from './availability.js';
 import type { IdentityBinding } from './types.js';
 import type { StoredPlayerSession } from '../historyStore.js';
@@ -42,6 +42,9 @@ interface ValidationContext {
   state: ReturnType<BingoStore['gameEvidenceState']>;
   tags: Set<string>;
   identities: Map<string, boolean>;
+  availabilityStmt?: ReturnType<DatabaseSync['prepare']>;
+  matchStmt?: ReturnType<DatabaseSync['prepare']>;
+  deletedStmt?: ReturnType<DatabaseSync['prepare']>;
 }
 const DAY = 86_400_000;
 const changed = () => new CommandError('This bingo board or its evidence changed. Reopen /bingo action:view and refresh.');
@@ -130,7 +133,8 @@ function draftCells(objectives: BingoObjective[], closesAt: number | null, now: 
     complete: index === 12, progress: index === 12 ? 1 : 0 }));
 }
 export class BingoStore {
-  constructor(private readonly sql: DatabaseSync, private readonly identityCurrent?: (binding: IdentityBinding) => boolean) {}
+  constructor(private readonly sql: DatabaseSync, private readonly identityCurrent?: (binding: IdentityBinding) => boolean,
+    private readonly filterCurrentBindings?: (guildId: string, bindings: readonly IdentityBinding[]) => IdentityBinding[]) {}
 
   static initialize(sql: DatabaseSync): void {
     sql.exec(`CREATE TABLE IF NOT EXISTS community_bingo_boards (
@@ -227,11 +231,9 @@ export class BingoStore {
     });
   }
   deliveryJobs(guildId: string, boardId: string) {
-    const rows = this.sql.prepare(`SELECT id FROM community_deliveries WHERE guild_id=? AND subject_id=?
+    return this.sql.prepare(`SELECT * FROM community_deliveries WHERE guild_id=? AND subject_id=?
       AND kind IN ('bingo_publish','bingo_update','bingo_complete') AND status IN ('paused','failed','needs_review','pending','sending')
-      ORDER BY due_at DESC LIMIT 10`).all(guildId, boardId);
-    const deliveries = new DeliveryStore(this.sql);
-    return rows.map(row => deliveries.get(String(row.id))!);
+      ORDER BY due_at DESC LIMIT 10`).all(guildId, boardId).map(decodeDelivery);
   }
   queueUpdate(guildId: string, boardId: string, signature: string, now: number): void {
     withCommunityTransaction(this.sql, () => {
@@ -258,8 +260,12 @@ export class BingoStore {
     return new BingoClaims(this.sql, this).list(guildId, boardId, page);
   }
   pendingCells(guildId: string, boardId: string): Set<number> {
-    const board = this.get(guildId, boardId);
     const pending = new Set<number>();
+    // Fast O(1) exit on the common zero-pending-claims case without loading/parsing the board JSON.
+    if (!this.sql.prepare("SELECT cell_index FROM community_bingo_claims WHERE guild_id=? AND board_id=? AND status='pending' LIMIT 1").get(guildId, boardId)) {
+      return pending;
+    }
+    const board = this.get(guildId, boardId);
     const query = this.sql.prepare("SELECT 1 FROM community_bingo_claims WHERE board_id=? AND cell_index=? AND guild_id=? AND status='pending' LIMIT 1");
     for (const cell of board?.cells ?? []) {
       if (cell.objective?.kind === 'manual' && query.get(boardId, cell.index, guildId)) pending.add(cell.index);
@@ -290,28 +296,39 @@ export class BingoStore {
     });
   }
   gameEvidenceState(guildId: string, now: number): { status: 'observed' | 'disabled' | 'unavailable'; retentionStart: number; retentionDays: number } {
-    const settings = this.sql.prepare('SELECT player_history_enabled,collection_enabled,retention_days FROM history_settings WHERE guild_id=?').get(guildId);
+    return this.gameEvidenceStateWithRevision(guildId, now).state;
+  }
+  private gameEvidenceStateWithRevision(guildId: string, now: number): {
+    state: { status: 'observed' | 'disabled' | 'unavailable'; retentionStart: number; retentionDays: number };
+    settingsRevision: number;
+  } {
+    const settings = this.sql.prepare('SELECT revision,player_history_enabled,collection_enabled,retention_days FROM history_settings WHERE guild_id=?').get(guildId);
     const days = settings ? Number(settings.retention_days) : 90;
     const meta = this.sql.prepare("SELECT key,value FROM history_meta WHERE key IN ('deletions_last_success','deletions_error')").all();
     const values = new Map(meta.map(row => [String(row.key), String(row.value)]));
     const checkpoint = Date.parse(values.get('deletions_last_success') ?? '');
     const enabled = settings && settings.player_history_enabled === 1 && settings.collection_enabled === 1;
     const healthy = Number.isFinite(checkpoint) && checkpoint <= now && now - checkpoint < DAY && !values.get('deletions_error');
-    return { status: !enabled ? 'disabled' : healthy ? 'observed' : 'unavailable', retentionDays: days, retentionStart: now - days * DAY };
+    return {
+      state: { status: !enabled ? 'disabled' : healthy ? 'observed' : 'unavailable', retentionDays: days, retentionStart: now - days * DAY },
+      settingsRevision: settings ? Number(settings.revision) : 0,
+    };
   }
-  private sourceVersion(guildId: string, now: number): string {
+  private sourceVersion(guildId: string, now: number, resolved?: ReturnType<BingoStore['gameEvidenceStateWithRevision']>): string {
     const source = this.sql.prepare('SELECT revision FROM community_bingo_sources WHERE guild_id=?').get(guildId);
-    const settings = this.sql.prepare('SELECT revision FROM history_settings WHERE guild_id=?').get(guildId);
-    return `${source?.revision ?? 0}:${settings?.revision ?? 0}:${this.gameEvidenceState(guildId, now).status}`;
+    const info = resolved ?? this.gameEvidenceStateWithRevision(guildId, now);
+    return `${source?.revision ?? 0}:${info.settingsRevision}:${info.state.status}`;
   }
   /** Call once with a fresh full human-member inventory before checking dirty state.
    * Bindings are the currently eligible effective game identities; members also include unlinked humans. */
   syncEvidenceEligibility(guildId: string, bindings: IdentityBinding[], memberIds: Iterable<string>, clanTags: Iterable<string>): void {
     const members = [...new Set(memberIds)].sort();
     const present = new Set(members);
-    const identities = bindings.filter(binding => binding.guildId === guildId && present.has(binding.discordId) &&
-      (!this.identityCurrent || this.identityCurrent(binding)))
-      .map(binding => [binding.discordId, binding.publicId, binding.linkedAt]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const scoped = bindings.filter(binding => binding.guildId === guildId && present.has(binding.discordId));
+    const current = this.filterCurrentBindings ? this.filterCurrentBindings(guildId, scoped)
+      : this.identityCurrent ? scoped.filter(binding => this.identityCurrent!(binding)) : scoped;
+    const identities = current.map(binding => [binding.discordId, binding.publicId, binding.linkedAt] as const)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
     const tags = [...new Set([...clanTags].map(tag => tag.trim().toUpperCase()))].sort();
     const fingerprint = createHash('sha256').update(JSON.stringify([members, identities, tags])).digest('hex');
     this.sql.prepare(`INSERT INTO community_bingo_sources(guild_id,revision,eligibility) VALUES(?,1,?)
@@ -320,13 +337,14 @@ export class BingoStore {
   }
   evidenceSnapshot(guildId: string, boardId: string, now: number): BingoSnapshot {
     const board = this.require(guildId, boardId);
-    const state = this.gameEvidenceState(guildId, now);
+    const info = this.gameEvidenceStateWithRevision(guildId, now);
+    const state = info.state;
     const first = this.sql.prepare(`SELECT game_start FROM history_player_matches WHERE guild_id=? AND game_start>=?
       ${board.closesAt === null ? '' : 'AND game_start<?'} ORDER BY game_start,public_id,game_id LIMIT 1`)
       .get(guildId, new Date(Math.max(state.retentionStart, board.createdAt)).toISOString(),
         ...(board.closesAt === null ? [] : [new Date(board.closesAt).toISOString()]));
     const validUntil = first ? Date.parse(String(first.game_start)) + state.retentionDays * DAY + 1 : now + DAY;
-    return { guildId, boardId, revision: board.revision, version: this.sourceVersion(guildId, now),
+    return { guildId, boardId, revision: board.revision, version: this.sourceVersion(guildId, now, info),
       retentionStart: state.retentionStart, now, validUntil };
   }
   private assertSnapshot(snapshot: BingoSnapshot, now: number): BingoBoard {
@@ -335,8 +353,8 @@ export class BingoStore {
     return board;
   }
   needsEvidenceRefresh(guildId: string, boardId: string, now: number): boolean {
-    this.require(guildId, boardId);
-    const row = this.sql.prepare('SELECT source_version,next_expiry FROM community_bingo_boards WHERE id=?').get(boardId)!;
+    const row = this.sql.prepare('SELECT source_version,next_expiry FROM community_bingo_boards WHERE guild_id=? AND id=?').get(guildId, boardId);
+    if (!row) throw changed();
     return row.source_version !== this.sourceVersion(guildId, now) || (row.next_expiry !== null && Number(row.next_expiry) <= now);
   }
   readGamePage(snapshot: BingoSnapshot, cursor: BingoGameCursor | null = null, limit = 200, now = Date.now()): {
@@ -345,15 +363,22 @@ export class BingoStore {
     const board = this.assertSnapshot(snapshot, now);
     const lower = new Date(Math.max(snapshot.retentionStart, board.createdAt)).toISOString();
     const take = Math.max(1, Math.min(200, Math.floor(limit)));
+    // Keep only the tighter lower bound so SQLite's SeekGE uses the full (guild_id, game_start, public_id, game_id) key.
+    const useCursor = cursor !== null && cursor.start >= lower;
     const rows = this.sql.prepare(`SELECT public_id,discord_id,game_id,game_start,payload FROM history_player_matches
-      WHERE guild_id=? AND game_start>=? ${board.closesAt === null ? '' : 'AND game_start<?'}
-      ${cursor ? 'AND (game_start,public_id,game_id)>(?,?,?)' : ''}
-      ORDER BY game_start,public_id,game_id LIMIT ?`).all(snapshot.guildId, lower,
-        ...(board.closesAt === null ? [] : [new Date(board.closesAt).toISOString()]),
-        ...(cursor ? [cursor.start, cursor.publicId, cursor.gameId] : []), take + 1);
+      WHERE guild_id=? ${useCursor ? 'AND (game_start,public_id,game_id)>(?,?,?)' : 'AND game_start>=?'}
+      ${board.closesAt === null ? '' : 'AND game_start<?'}
+      ORDER BY game_start,public_id,game_id LIMIT ?`).all(snapshot.guildId,
+        ...(useCursor ? [cursor.start, cursor.publicId, cursor.gameId] : [lower]),
+        ...(board.closesAt === null ? [] : [new Date(board.closesAt).toISOString()]), take + 1);
     const page = rows.slice(0, take);
     const last = page.at(-1);
-    return { matches: page.map(row => ({ ...JSON.parse(String(row.payload)), public_id: String(row.public_id), discord_id: String(row.discord_id) })),
+    return { matches: page.map(row => {
+      const session = JSON.parse(String(row.payload)) as StoredPlayerSession;
+      session.public_id = String(row.public_id);
+      session.discord_id = String(row.discord_id);
+      return session;
+    }),
       next: rows.length > take && last ? { start: String(last.game_start), publicId: String(last.public_id), gameId: String(last.game_id) } : null };
   }
   beginEvidenceStage(snapshot: BingoSnapshot, now = Date.now()): string {
@@ -411,9 +436,12 @@ export class BingoStore {
       const tags = new Set([...clanTags].map(tag => tag.trim().toUpperCase()).filter(tag => context.tags.has(tag)));
       const evidence = collectBingoEvidence(board, context.state.status === 'observed' ? matches : [], available,
         identities, tags, snapshot.retentionStart, currentMembers);
-      for (const item of evidence) {
-        if (item.kind === 'game' && !this.bindingAllowed(board, item, context)) continue;
-        writeBingoEvidence(this.sql, board.guildId, id, item);
+      if (evidence.length) {
+        const write = bingoEvidenceWriter(this.sql);
+        for (const item of evidence) {
+          if (item.kind === 'game' && !this.bindingAllowed(board, item, context)) continue;
+          write(board.guildId, id, item);
+        }
       }
       this.sql.prepare('UPDATE community_bingo_generations SET phase=?,cursor=?,updated_at=? WHERE id=?').run(phase, cursor, now, id);
       return { phase, processed };
@@ -444,7 +472,7 @@ export class BingoStore {
     if (item.boardId !== board.id || !item.discordId || !Number.isSafeInteger(item.at) || item.at < board.createdAt ||
         (board.closesAt !== null && item.at >= board.closesAt)) return null;
     if (item.kind === 'availability') {
-      const row = this.sql.prepare('SELECT updated_at,windows FROM community_availability WHERE guild_id=? AND discord_id=?')
+      const row = (context.availabilityStmt ??= this.sql.prepare('SELECT updated_at,windows FROM community_availability WHERE guild_id=? AND discord_id=?'))
         .get(board.guildId, item.discordId);
       if (!row || !row.windows || !JSON.parse(String(row.windows)).length || Number(row.updated_at) !== item.at) return null;
       return { ...item, key: bingoAvailabilityKey(item.discordId), publicId: null, gameId: null, won: false, linkedAt: undefined };
@@ -452,12 +480,13 @@ export class BingoStore {
     const state = context.state;
     if (item.kind !== 'game' || state.status !== 'observed' || item.at < state.retentionStart || !item.publicId || !item.gameId || !item.linkedAt) return null;
     if (!this.bindingAllowed(board, item, context)) return null;
-    const row = this.sql.prepare('SELECT discord_id,payload FROM history_player_matches WHERE guild_id=? AND public_id=? AND game_id=?')
+    const row = (context.matchStmt ??= this.sql.prepare('SELECT discord_id,payload FROM history_player_matches WHERE guild_id=? AND public_id=? AND game_id=?'))
       .get(board.guildId, item.publicId, item.gameId);
     if (!row || row.discord_id !== item.discordId) return null;
     const match = JSON.parse(String(row.payload)) as StoredPlayerSession;
-    if (Date.parse(match.gameStart) !== item.at || !match.gameEnd || !Number.isFinite(Date.parse(match.gameEnd)) ||
-        Date.parse(match.gameEnd) < item.at || match.gameType !== 'Public' || match.gameMode !== 'Team' ||
+    const gameEnd = match.gameEnd ? Date.parse(match.gameEnd) : NaN;
+    if (Date.parse(match.gameStart) !== item.at || !Number.isFinite(gameEnd) ||
+        gameEnd < item.at || match.gameType !== 'Public' || match.gameMode !== 'Team' ||
         !match.clanTag || !context.tags.has(match.clanTag.trim().toUpperCase())) return null;
     return { ...item, key: bingoGameKey(item.publicId, item.gameId), won: match.hasWon === true };
   }
@@ -466,8 +495,9 @@ export class BingoStore {
     const bindingKey = JSON.stringify([item.discordId, item.publicId, item.linkedAt]);
     if (!context.identities.has(bindingKey)) {
       const binding = { guildId: board.guildId, discordId: item.discordId, publicId: item.publicId, linkedAt: item.linkedAt };
+      const deletedStmt = (context.deletedStmt ??= this.sql.prepare('SELECT 1 FROM history_deleted_players WHERE public_id=?'));
       context.identities.set(bindingKey, (!this.identityCurrent || this.identityCurrent(binding)) &&
-        !this.sql.prepare('SELECT 1 FROM history_deleted_players WHERE public_id=?').get(item.publicId));
+        !deletedStmt.get(item.publicId));
     }
     return context.identities.get(bindingKey) === true;
   }
@@ -489,11 +519,12 @@ export class BingoStore {
       }
       const remove = this.sql.prepare('DELETE FROM community_bingo_evidence WHERE board_id=? AND generation=? AND evidence_key=?');
       for (const key of current.keys()) if (!desired.has(key)) remove.run(boardId, generation, key);
+      let writeEvidence: ReturnType<typeof bingoEvidenceWriter> | undefined;
       for (const [key, item] of desired) {
         const previous = current.get(key);
         if (previous && previous.discordId === item.discordId && previous.publicId === item.publicId && previous.kind === item.kind &&
             previous.gameId === item.gameId && previous.at === item.at && previous.won === item.won && previous.linkedAt === item.linkedAt) continue;
-        writeBingoEvidence(this.sql, guildId, generation, item);
+        (writeEvidence ??= bingoEvidenceWriter(this.sql))(guildId, generation, item);
       }
       const version = this.sourceVersion(guildId, at);
       const first = this.sql.prepare("SELECT MIN(at) AS at FROM community_bingo_evidence WHERE board_id=? AND generation=? AND kind='game'").get(boardId, generation)!;

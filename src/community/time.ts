@@ -1,7 +1,7 @@
 import { CommandError } from "../commandError.js";
 import type { MemberAvailability } from "./availability.js";
 
-const MINUTE = 60_000, DAY = 86_400_000, HALF_HOUR = 30 * MINUTE;
+const MINUTE = 60_000, DAY = 86_400_000, HALF_HOUR = 30 * MINUTE, PROBE_STEP = 12 * 3_600_000;
 export interface Interval { start: number; end: number }
 interface OffsetInterval extends Interval { offset: number }
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -16,29 +16,47 @@ function formatter(timezone: string): Intl.DateTimeFormat {
   if (typeof timezone !== "string" || !timezone || timezone.length > 100 || /^[+-]/.test(timezone)) throw new CommandError("Choose a valid IANA timezone, such as America/Bahia.");
   try {
     return remember(formatters,timezone,new Intl.DateTimeFormat("en-CA", { timeZone: timezone,
-      year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23" }),64);
+      year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23" }),128);
   } catch { throw new CommandError("Choose a valid IANA timezone, such as America/Bahia."); }
 }
 export function validateTimezone(timezone: string): void { formatter(timezone); }
+function offsetWithFormatter(instant: number, fmt: Intl.DateTimeFormat): number {
+  const parts = fmt.formatToParts(instant);
+  let year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  for (const part of parts) {
+    if (part.type === "year") year = +part.value;
+    else if (part.type === "month") month = +part.value;
+    else if (part.type === "day") day = +part.value;
+    else if (part.type === "hour") hour = +part.value;
+    else if (part.type === "minute") minute = +part.value;
+    else if (part.type === "second") second = +part.value;
+  }
+  return Date.UTC(year, month - 1, day, hour, minute, second) - Math.floor(instant / 1000) * 1000;
+}
 function offsetAt(instant: number, timezone: string): number {
-  const parts = Object.fromEntries(formatter(timezone).formatToParts(instant).map(part => [part.type,part.value]));
-  return Date.UTC(+parts.year,+parts.month-1,+parts.day,+parts.hour,+parts.minute,+parts.second) - Math.floor(instant/1000)*1000;
+  return offsetWithFormatter(instant, formatter(timezone));
 }
 
 /** Shared per-zone/date-range work: members never scan transitions themselves. */
 function offsetIntervals(timezone: string, start: number, end: number): OffsetInterval[] {
-  validateTimezone(timezone);
+  const fmt = formatter(timezone);
   const lower = Math.floor(start/DAY)*DAY, upper = Math.ceil(end/DAY)*DAY;
   const key = `${timezone}:${lower}:${upper}`, cached = projections.get(key); if (cached) return cached;
   const intervals: OffsetInterval[] = [];
-  let from = lower, offset = offsetAt(lower,timezone);
-  // IANA transitions are separated by more than one hour. Locate any change to the second.
-  for (let probe = lower+3_600_000; probe <= upper; probe += 3_600_000) {
-    const next = offsetAt(probe,timezone);
-    if (next === offset) continue;
-    let lo = probe-3_600_000, hi = probe;
-    while (hi-lo > 1000) { const mid = Math.floor((lo+hi)/2000)*1000; if (offsetAt(mid,timezone)===offset) lo=mid; else hi=mid; }
-    intervals.push({start:from,end:hi,offset}); from=hi; offset=next;
+  let from = lower, offset = offsetWithFormatter(lower, fmt);
+  // IANA transitions are separated by days/months; 12-hour probes locate any change to the second.
+  for (let probe = Math.min(lower + PROBE_STEP, upper); probe <= upper;) {
+    const next = offsetWithFormatter(probe, fmt);
+    if (next !== offset) {
+      let lo = Math.max(from, probe - PROBE_STEP), hi = probe;
+      while (hi - lo > 1000) {
+        const mid = Math.floor((lo + hi) / 2000) * 1000;
+        if (offsetWithFormatter(mid, fmt) === offset) lo = mid; else hi = mid;
+      }
+      intervals.push({ start: from, end: hi, offset }); from = hi; offset = next;
+    }
+    if (probe === upper) break;
+    probe = Math.min(probe + PROBE_STEP, upper);
   }
   intervals.push({start:from,end:upper,offset});
   return remember(projections,key,intervals,128);
@@ -109,27 +127,47 @@ export function suggestAvailability(members: MemberAvailability[], now: number, 
   // Retain this invocation's distinct zones even when they exceed the persistent cache's bound.
   const byZone=new Map<string,OffsetInterval[]>();
   for (const member of members) {
-    let offsets=byZone.get(member.timezone);
-    if (!offsets) { offsets=offsetIntervals(member.timezone,now,end); byZone.set(member.timezone,offsets); }
-    byMember.set(member.discordId,merge([...(byMember.get(member.discordId)??[]),...projectWithOffsets(member,now,end,offsets)]));
+    let offsets = byZone.get(member.timezone);
+    if (!offsets) { offsets = offsetIntervals(member.timezone, now, end); byZone.set(member.timezone, offsets); }
+    const projected = projectWithOffsets(member, now, end, offsets);
+    const existing = byMember.get(member.discordId);
+    byMember.set(member.discordId, existing ? merge([...existing, ...projected]) : projected);
   }
-  const candidates: AvailabilitySuggestion[]=[];
-  const pointers=new Map<string,number>();
-  for (let start=Math.ceil(now/HALF_HOUR)*HALF_HOUR;start+duration<=end;start+=HALF_HOUR) {
-    const memberIds:string[]=[];
-    for (const [id,intervals] of byMember) {
-      let index=pointers.get(id)??0;
-      while (index<intervals.length && intervals[index].end<=start) index++;
-      pointers.set(id,index);
-      if (intervals[index] && intervals[index].start<=start && intervals[index].end>=start+duration) memberIds.push(id);
+  const firstSlot = Math.ceil(now / HALF_HOUR) * HALF_HOUR;
+  const slotCount = Math.floor((end - duration - firstSlot) / HALF_HOUR) + 1;
+  const candidates: AvailabilitySuggestion[] = [];
+  if (slotCount > 0 && byMember.size > 0) {
+    const slots: (string[] | undefined)[] = new Array(slotCount);
+    const ordered = [...byMember.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    for (const [id, intervals] of ordered) {
+      let lastSlot = -1;
+      for (const interval of intervals) {
+        let lo = Math.max(0, lastSlot + 1, Math.ceil((interval.start - firstSlot) / HALF_HOUR));
+        let hi = Math.min(slotCount - 1, Math.floor((interval.end - duration - firstSlot) / HALF_HOUR));
+        while (lo <= hi && firstSlot + lo * HALF_HOUR < interval.start) lo++;
+        while (lo <= hi && firstSlot + hi * HALF_HOUR + duration > interval.end) hi--;
+        for (let k = lo; k <= hi; k++) (slots[k] ??= []).push(id);
+        if (hi >= lo) lastSlot = hi;
+      }
     }
-    if (memberIds.length) candidates.push({start,end:start+duration,memberIds:memberIds.sort()});
+    for (let k = 0; k < slotCount; k++) {
+      const memberIds = slots[k];
+      if (memberIds) {
+        const start = firstSlot + k * HALF_HOUR;
+        candidates.push({ start, end: start + duration, memberIds });
+      }
+    }
   }
-  candidates.sort((a,b)=>b.memberIds.length-a.memberIds.length || a.start-b.start);
-  const result:AvailabilitySuggestion[]=[];
+  candidates.sort((a, b) => b.memberIds.length - a.memberIds.length || a.start - b.start);
+  const sameMembers = (left: string[], right: string[]) => {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+    return true;
+  };
+  const result: AvailabilitySuggestion[] = [];
   for (const candidate of candidates) {
-    if (result.some(other=>other.start<candidate.end && candidate.start<other.end && other.memberIds.join("\0")===candidate.memberIds.join("\0"))) continue;
-    result.push(candidate); if (result.length===3) break;
+    if (result.some(other => other.start < candidate.end && candidate.start < other.end && sameMembers(other.memberIds, candidate.memberIds))) continue;
+    result.push(candidate); if (result.length === 3) break;
   }
   return result;
 }

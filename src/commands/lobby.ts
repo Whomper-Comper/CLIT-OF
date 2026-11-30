@@ -23,6 +23,7 @@ const ACTIONS = {
   resume: {}, stop: {},
   configure: { optional: ['enabled', 'channel'] },
 } satisfies CommandActions;
+const NORMALIZED_MAPS = (MAPS as string[]).map((value) => ({ value, normalized: normalize(value) }));
 export function createLobbyCommand(
   database: BotDatabase = db,
   options: { now?: () => number; feed?: { status: string } } = {},
@@ -33,7 +34,8 @@ export function createLobbyCommand(
   const maps = MAPS as string[];
   const canonical = (value: string | null, values: string[], name: string) => {
     if (value === null) return undefined;
-    const found = values.find((v) => normalize(v) === normalize(value));
+    const wanted = normalize(value);
+    const found = values.find((v) => normalize(v) === wanted);
     if (!found)
       throw new CommandError(
         `Choose a supported ${name} from the command suggestions.`,
@@ -56,15 +58,16 @@ export function createLobbyCommand(
       .addChannelOption(o => o.setName('channel').setDescription('Configure: fallback channel when a DM is blocked').addChannelTypes(ChannelType.GuildText)),
     async autocomplete(i: AutocompleteInteraction): Promise<void> {
       const focused = i.options.getFocused(true);
-      const result =
-        focused.name === "map"
-          ? maps
-              .filter((m) =>
-                normalize(m).includes(normalize(String(focused.value))),
-              )
-              .slice(0, 25)
-              .map((value) => ({ name: value, value }))
-          : [];
+      const result: { name: string; value: string }[] = [];
+      if (focused.name === "map") {
+        const query = normalize(String(focused.value));
+        for (const entry of NORMALIZED_MAPS) {
+          if (entry.normalized.includes(query)) {
+            result.push({ name: entry.value, value: entry.value });
+            if (result.length === 25) break;
+          }
+        }
+      }
       await i.respond(result);
     },
     async execute(i: ChatInputCommandInteraction): Promise<void> {

@@ -27,14 +27,16 @@ export function collectBingoEvidence(board: BingoBoard, matches: StoredPlayerSes
   const tags = new Set([...clanTags].map(tag => tag.trim().toUpperCase()));
   const inBoard = (at: number) => Number.isFinite(at) && at >= board.createdAt && (board.closesAt === null || at < board.closesAt);
   for (const match of matches) {
+    if (!currentMembers.has(match.discord_id) || match.gameType !== 'Public' || match.gameMode !== 'Team' ||
+        !match.gameId || !match.clanTag) continue;
     const binding = identities.get(match.discord_id);
-    const at = Date.parse(match.gameStart);
-    const end = Date.parse(match.gameEnd ?? '');
-    if (!currentMembers.has(match.discord_id) || !binding || binding.guildId !== board.guildId || binding.discordId !== match.discord_id ||
+    if (!binding || binding.guildId !== board.guildId || binding.discordId !== match.discord_id ||
         !binding.publicId || binding.publicId !== match.public_id || !binding.linkedAt ||
-        !inBoard(at) || at < retentionStart || !Number.isFinite(end) || end < at ||
-        match.gameType !== 'Public' || match.gameMode !== 'Team' || !match.gameId ||
-        !match.clanTag || !tags.has(match.clanTag.trim().toUpperCase())) continue;
+        !tags.has(match.clanTag.trim().toUpperCase())) continue;
+    const at = Date.parse(match.gameStart);
+    if (!inBoard(at) || at < retentionStart) continue;
+    const end = Date.parse(match.gameEnd ?? '');
+    if (!Number.isFinite(end) || end < at) continue;
     const key = bingoGameKey(match.public_id, match.gameId);
     result.set(key, { key, boardId: board.id, discordId: match.discord_id, publicId: match.public_id,
       kind: 'game', gameId: match.gameId, at, won: match.hasWon === true, linkedAt: binding.linkedAt });

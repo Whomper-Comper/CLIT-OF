@@ -12,9 +12,11 @@ export async function syncBingoInventory(guild: Guild, db: BotDatabase, tick?: C
   const roster = await guild.members.fetch({ withPresences: false });
   if (tick?.stopping()) throw new CommunityBudgetExhaustedError('Bingo service is stopping.');
   const members = new Set([...roster.values()].filter(member => !member.user.bot).map(member => member.id));
+  const presentLinks = db.getEffectiveLinks(guild.id).filter(link => members.has(link.discord_id));
+  const deleted = db.history.deletedSet(presentLinks.map(link => link.openfront_id));
   const identities = new Map<string, IdentityBinding>();
-  for (const link of db.getEffectiveLinks(guild.id)) {
-    if (members.has(link.discord_id) && !db.history.isDeleted(link.openfront_id)) {
+  for (const link of presentLinks) {
+    if (!deleted.has(link.openfront_id)) {
       identities.set(link.discord_id, { guildId: guild.id, discordId: link.discord_id, publicId: link.openfront_id, linkedAt: link.linked_at });
     }
   }
@@ -33,8 +35,11 @@ export function bingoViewState(db: BotDatabase, board: BingoBoard, now: number):
     const end = new Date(Math.min(board.closesAt ?? now, now)).toISOString();
     const links = db.getEffectiveLinks(board.guildId);
     // Coverage diagnostics are conservative and bounded even in a very large guild.
-    const complete = links.length > 0 && links.length <= 20 && links.every(link =>
-      db.history.getPlayerCoverage(board.guildId, link.openfront_id, start, end).complete);
+    let complete = false;
+    if (links.length > 0 && links.length <= 20) {
+      const coverage = db.history.getCoverageBySubject(board.guildId, 'player', links.map(link => link.openfront_id), start, end);
+      complete = links.every(link => coverage.get(link.openfront_id)?.complete === true);
+    }
     label = complete ? 'Observed retained games · Covered collection window' : 'Observed retained games · Incomplete coverage';
   }
   if (!ready) label += ' · Refreshing automatic progress';
@@ -116,13 +121,17 @@ export function registerBingoWork(service: CommunityService, client: Client, db:
     }
     // Four boards maximum, one <=200-row persisted page each. Advance only after visiting a board.
     let boards = store.activeBoards(after, 4);
-    if (!boards.length) boards = store.activeBoards('', 4);
+    if (!boards.length && after) {
+      after = '';
+      boards = store.activeBoards('', 4);
+    }
     for (const expected of boards) {
       if (tick.stopping()) { stages.clear(); return; }
       const guild = client.guilds.cache.get(expected.guildId);
       if (!guild) { after = expected.id; stages.delete(expected.id); continue; }
-      // Capture source before membership await; a changed inventory requires a new snapshot below.
-      const snapshot = store.evidenceSnapshot(expected.guildId, expected.id, clock());
+      // Capture source before membership await only when starting a new refresh; a changed inventory requires a new snapshot below.
+      const snapshot = !stages.has(expected.id) && store.needsEvidenceRefresh(expected.guildId, expected.id, clock())
+        ? store.evidenceSnapshot(expected.guildId, expected.id, clock()) : null;
       let inventory: Awaited<ReturnType<typeof syncBingoInventory>>;
       try { inventory = await syncBingoInventory(guild, db, tick); }
       catch (error) {
@@ -143,17 +152,18 @@ export function registerBingoWork(service: CommunityService, client: Client, db:
         stages.delete(expected.id);
         continue;
       }
+      let updatedBoard = board;
       if (store.needsEvidenceRefresh(board.guildId, board.id, clock())) {
         try {
           let stage = stages.get(board.id)?.id;
           if (!stage) {
             const fresh = store.evidenceSnapshot(board.guildId, board.id, clock());
-            stage = store.beginEvidenceStage(fresh.version === snapshot.version ? snapshot : fresh, clock());
+            stage = store.beginEvidenceStage(snapshot && fresh.version === snapshot.version ? snapshot : fresh, clock());
             stages.set(board.id, { id: stage, guildId: board.guildId });
           }
           const page = store.stageEvidencePage(stage, inventory.identities, inventory.tags, inventory.members, clock());
           if (page.phase === 'ready') {
-            store.finalizeEvidenceStage(stage, clock());
+            updatedBoard = store.finalizeEvidenceStage(stage, clock());
             stages.delete(board.id);
           }
         } catch (error) {
@@ -161,7 +171,7 @@ export function registerBingoWork(service: CommunityService, client: Client, db:
           if (!(error instanceof CommandError)) throw error;
         }
       } else stages.delete(board.id);
-      queueBingoUpdate(db, store.get(board.guildId, board.id)!, clock());
+      queueBingoUpdate(db, updatedBoard, clock());
     }
   });
 }

@@ -1,11 +1,31 @@
 export interface WeeklySchedule { weekly_day: number; weekly_hour: number; timezone: string }
 
 interface Civil { year: number; month: number; day: number; hour: number; minute: number; second: number }
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(timezone: string): Intl.DateTimeFormat {
+  let cached = formatters.get(timezone);
+  if (!cached) {
+    cached = new Intl.DateTimeFormat("en-GB", {
+      timeZone: timezone, year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23",
+    });
+    if (formatters.size >= 64) formatters.delete(formatters.keys().next().value!);
+    formatters.set(timezone, cached);
+  }
+  return cached;
+}
 function civil(date: Date, timezone: string): Civil {
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, year: "numeric", month: "numeric", day: "numeric",
-    hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23" }).formatToParts(date);
-  const number = (key: Intl.DateTimeFormatPartTypes) => Number(parts.find(p => p.type === key)?.value);
-  return { year: number("year"), month: number("month"), day: number("day"), hour: number("hour"), minute: number("minute"), second: number("second") };
+  const parts = formatter(timezone).formatToParts(date);
+  let year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  for (const part of parts) {
+    if (part.type === "year") year = Number(part.value);
+    else if (part.type === "month") month = Number(part.value);
+    else if (part.type === "day") day = Number(part.value);
+    else if (part.type === "hour") hour = Number(part.value);
+    else if (part.type === "minute") minute = Number(part.value);
+    else if (part.type === "second") second = Number(part.value);
+  }
+  return { year, month, day, hour, minute, second };
 }
 function serial(value: Civil): number { return Date.UTC(value.year, value.month - 1, value.day, value.hour, value.minute, value.second); }
 function utcCivil(ms: number): Civil {

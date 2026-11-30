@@ -42,13 +42,25 @@ export class PacedQueue {
       if (wait > 0) await this.sleep(wait, undefined, { signal: this.spacing.signal });
       if (this.stopped || !this.pending.length) break;
       // Choose after waiting so a newly queued unlink can overtake ordinary sync.
-      const priority = Math.max(...this.pending.map((entry) => entry.priority));
-      const guilds = [...new Set(this.pending.filter((entry) => entry.priority === priority).map((entry) => entry.guild))].sort();
+      let priority = -Infinity;
+      for (const entry of this.pending) if (entry.priority > priority) priority = entry.priority;
       const previous = this.lastGuild.get(priority);
-      const guild = guilds.find((candidate) => previous === undefined || candidate > previous) ?? guilds[0];
-      const index = this.pending.findIndex((entry) => entry.priority === priority && entry.guild === guild);
+      let nextGuild: string | undefined;
+      let nextIndex = -1;
+      let wrapGuild: string | undefined;
+      let wrapIndex = -1;
+      for (let i = 0; i < this.pending.length; i++) {
+        const entry = this.pending[i];
+        if (entry.priority !== priority) continue;
+        if (previous === undefined || entry.guild > previous) {
+          if (nextGuild === undefined || entry.guild < nextGuild) { nextGuild = entry.guild; nextIndex = i; }
+        } else if (wrapGuild === undefined || entry.guild < wrapGuild) {
+          wrapGuild = entry.guild; wrapIndex = i;
+        }
+      }
+      const index = nextIndex !== -1 ? nextIndex : wrapIndex;
       const [entry] = this.pending.splice(index, 1);
-      this.lastGuild.set(priority, guild);
+      this.lastGuild.set(priority, entry.guild);
       try { entry.resolve(await entry.task()); }
       catch (error) { entry.reject(error); }
       finally { this.nextAt = this.now() + this.spacingMs; }

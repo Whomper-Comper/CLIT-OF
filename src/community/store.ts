@@ -25,11 +25,12 @@ export class CommunityStore {
   readonly availability: AvailabilityStore;
   readonly events: EventStore;
   readonly onboarding: OnboardingStore;
-  constructor(private readonly sql: DatabaseSync, identityCurrent?: (binding: IdentityBinding) => boolean) {
+  constructor(private readonly sql: DatabaseSync, identityCurrent?: (binding: IdentityBinding) => boolean,
+    filterCurrentBindings?: (guildId: string, bindings: readonly IdentityBinding[]) => IdentityBinding[]) {
     this.lobbies = new LobbyStore(sql);
     this.duels = new DuelStore(sql);
-    this.bingo = new BingoStore(sql, identityCurrent);
-    this.milestones = new MilestoneStore(sql, identityCurrent);
+    this.bingo = new BingoStore(sql, identityCurrent, filterCurrentBindings);
+    this.milestones = new MilestoneStore(sql, identityCurrent, filterCurrentBindings);
     this.deliveries = new DeliveryStore(sql); this.settings = new CommunitySettingsStore(sql);
     this.availability = new AvailabilityStore(sql, (guildId, discordId) => clearBingoEvidence(sql, 'availability', discordId, guildId));
     this.events = new EventStore(sql);
@@ -67,6 +68,8 @@ export class CommunityStore {
       CREATE INDEX IF NOT EXISTS community_delivery_lease ON community_deliveries(status,lease_until);
       CREATE INDEX IF NOT EXISTS community_delivery_subject ON community_deliveries(guild_id,kind,subject_id);
       CREATE INDEX IF NOT EXISTS community_delivery_retention ON community_deliveries(status,updated_at);
+      CREATE INDEX IF NOT EXISTS community_delivery_terminal_retention ON community_deliveries(updated_at,id)
+        WHERE status IN ('sent','cancelled','failed');
       CREATE INDEX IF NOT EXISTS community_delivery_kind_due ON community_deliveries(kind,status,next_attempt,due_at);
       CREATE INDEX IF NOT EXISTS community_delivery_kind_lease ON community_deliveries(kind,status,lease_until);
       CREATE INDEX IF NOT EXISTS community_delivery_diagnostics ON community_deliveries(guild_id,kind,due_at)
@@ -78,6 +81,10 @@ export class CommunityStore {
   transaction<T>(action: () => T): T { return withCommunityTransaction(this.sql,action); }
   purgeIdentity(discordId: string, guildId?: string): void { this.transaction(() => lifecycle.purgeIdentity(this.sql,discordId,guildId)); }
   purgeAccount(publicId: string): void { this.transaction(() => lifecycle.purgeAccount(this.sql,publicId)); }
+  purgeAccounts(publicIds: readonly string[]): void {
+    if (!publicIds.length) return;
+    this.transaction(() => lifecycle.purgeAccounts(this.sql, publicIds));
+  }
   purgeMember(guildId: string, discordId: string): void { this.transaction(() => lifecycle.purgeMember(this.sql,guildId,discordId)); }
   purgeGuild(guildId: string): void { this.transaction(() => lifecycle.purgeGuild(this.sql,guildId)); }
   clearGameEvidence(guildId?: string): void { this.transaction(() => lifecycle.clearGameEvidence(this.sql,guildId)); }

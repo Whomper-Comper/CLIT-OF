@@ -23,6 +23,8 @@ export function initializeBingoGenerations(sql: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS community_bingo_generation_board ON community_bingo_generations(board_id,status,id);
     CREATE INDEX IF NOT EXISTS community_bingo_generation_guild ON community_bingo_generations(guild_id,status,id);
     CREATE INDEX IF NOT EXISTS community_bingo_generation_cleanup ON community_bingo_generations(status,updated_at,id);
+    CREATE INDEX IF NOT EXISTS community_bingo_generation_retired ON community_bingo_generations(updated_at,id)
+      WHERE status IN ('retired','abandoned');
     CREATE TABLE IF NOT EXISTS community_bingo_totals (
     board_id TEXT NOT NULL,generation TEXT NOT NULL,appearances INTEGER NOT NULL DEFAULT 0,wins INTEGER NOT NULL DEFAULT 0,
     contributors INTEGER NOT NULL DEFAULT 0,availability INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(board_id,generation));
@@ -86,13 +88,18 @@ export function initializeBingoGenerations(sql: DatabaseSync): void {
 export function currentBingoGeneration(sql: DatabaseSync, boardId: string): string {
   return String(sql.prepare('SELECT evidence_generation FROM community_bingo_boards WHERE id=?').get(boardId)!.evidence_generation);
 }
-export function writeBingoEvidence(sql: DatabaseSync, guildId: string, generation: string, item: BingoEvidence): void {
-  sql.prepare(`INSERT INTO community_bingo_evidence
+export function bingoEvidenceWriter(sql: DatabaseSync): (guildId: string, generation: string, item: BingoEvidence) => void {
+  const statement = sql.prepare(`INSERT INTO community_bingo_evidence
     (board_id,generation,guild_id,evidence_key,discord_id,public_id,kind,game_id,at,won,linked_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(board_id,generation,evidence_key) DO UPDATE SET discord_id=excluded.discord_id,at=excluded.at,
     won=excluded.won,linked_at=excluded.linked_at WHERE discord_id IS NOT excluded.discord_id OR at IS NOT excluded.at
-    OR won IS NOT excluded.won OR linked_at IS NOT excluded.linked_at`)
-    .run(item.boardId, generation, guildId, item.key, item.discordId, item.publicId, item.kind, item.gameId, item.at, Number(item.won), item.linkedAt ?? null);
+    OR won IS NOT excluded.won OR linked_at IS NOT excluded.linked_at`);
+  return (guildId, generation, item) => {
+    statement.run(item.boardId, generation, guildId, item.key, item.discordId, item.publicId, item.kind, item.gameId, item.at, Number(item.won), item.linkedAt ?? null);
+  };
+}
+export function writeBingoEvidence(sql: DatabaseSync, guildId: string, generation: string, item: BingoEvidence): void {
+  bingoEvidenceWriter(sql)(guildId, generation, item);
 }
 export function bingoGenerationProgress(sql: DatabaseSync, boardId: string): {
   appearances: number; wins: number; contributors: number; shared_game: number; availability: number;

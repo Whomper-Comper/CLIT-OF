@@ -6,6 +6,7 @@ import { CONFIG } from "./config.js";
 import { backupDatabaseBeforeMigration } from "./backups.js";
 import { HistoryStore } from "./historyStore.js";
 import { CommunityStore } from "./community/store.js";
+import type { IdentityBinding } from "./community/types.js";
 import { clanRoleMappingsChanged, managedRoles } from "./roles.js";
 
 export interface LinkedUser {
@@ -79,6 +80,12 @@ export class BotDatabase {
       if (!debugColumns.some(c => c.name === "ephemeral_replies")) this.db.exec("ALTER TABLE guild_debug_settings ADD COLUMN ephemeral_replies INTEGER NOT NULL DEFAULT 1");
       if (!jobColumns.some((c) => c.name === "priority")) this.db.exec("ALTER TABLE role_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0");
       if (!jobColumns.some((c) => c.name === "created_at")) this.db.exec("ALTER TABLE role_jobs ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0");
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS guild_links_discord ON guild_links(discord_id);
+        CREATE INDEX IF NOT EXISTS guild_links_openfront ON guild_links(openfront_id);
+        CREATE INDEX IF NOT EXISTS role_jobs_available ON role_jobs(available_at);
+        CREATE INDEX IF NOT EXISTS role_jobs_due ON role_jobs(priority DESC, guild_id, available_at);
+      `);
       this.db.prepare("UPDATE role_jobs SET created_at=? WHERE created_at=0").run(Date.now());
       if (oldSchema) {
         const joinColumn = columns.some(c => c.name === "join_role_id") ? "join_role_id" : "NULL";
@@ -108,11 +115,37 @@ export class BotDatabase {
       const current = this.getEffectiveLink(binding.guildId, binding.discordId);
       return current?.openfront_id === binding.publicId && current.linked_at === binding.linkedAt &&
         !this.history.isDeleted(binding.publicId);
-    });
+    }, (guildId, bindings) => this.filterCurrentBindings(guildId, bindings));
     this.history = new HistoryStore(this.db, {
       purgeAccount: publicId => this.community.purgeAccount(publicId),
+      purgeAccounts: publicIds => this.community.purgeAccounts(publicIds),
       clearGameEvidence: guildId => this.community.clearGameEvidence(guildId),
       retainGameEvidence: (guildId, cutoff) => this.community.retainGameEvidence(guildId, cutoff),
+    });
+  }
+  /** Batch equivalent of single-binding identityCurrent: global links supersede local links and tombstones block both. */
+  private filterCurrentBindings(guildId: string, bindings: readonly IdentityBinding[]): IdentityBinding[] {
+    if (!bindings.length) return [];
+    const discordIds = [...new Set(bindings.map(binding => binding.discordId))];
+    const publicIds = [...new Set(bindings.map(binding => binding.publicId))];
+    const globals = new Map<string, { openfront_id: string; linked_at: string }>();
+    for (const row of this.db.prepare(`SELECT discord_id,openfront_id,linked_at FROM linked_users
+      WHERE discord_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(discordIds))) {
+      globals.set(String(row.discord_id), { openfront_id: String(row.openfront_id), linked_at: String(row.linked_at) });
+    }
+    const missingGlobals = discordIds.filter(id => !globals.has(id));
+    const locals = new Map<string, { openfront_id: string; linked_at: string }>();
+    if (missingGlobals.length) {
+      for (const row of this.db.prepare(`SELECT discord_id,openfront_id,linked_at FROM guild_links
+        WHERE guild_id=? AND discord_id IN (SELECT value FROM json_each(?))`).all(guildId, JSON.stringify(missingGlobals))) {
+        locals.set(String(row.discord_id), { openfront_id: String(row.openfront_id), linked_at: String(row.linked_at) });
+      }
+    }
+    const deleted = this.history.deletedSet(publicIds);
+    return bindings.filter(binding => {
+      if (binding.guildId !== guildId || deleted.has(binding.publicId)) return false;
+      const current = globals.get(binding.discordId) ?? locals.get(binding.discordId);
+      return current?.openfront_id === binding.publicId && current.linked_at === binding.linkedAt;
     });
   }
   private transaction<T>(action: () => T): T {
@@ -297,8 +330,15 @@ export class BotDatabase {
     for (const guild of new Set(this.getAllGuildConfigs().map(c=>c.guild_id))) this.enqueueGuild(guild,id,[],priority);
   }
   nextJob(now = Date.now(), afterGuild = ""): RoleJob | null {
-    return this.db.prepare(`SELECT * FROM role_jobs WHERE available_at <= ? ORDER BY priority DESC,
-      CASE WHEN guild_id > ? THEN 0 ELSE 1 END, guild_id, available_at, rowid LIMIT 1`).get(now,afterGuild) as unknown as RoleJob ?? null;
+    if (!this.db.prepare("SELECT 1 FROM role_jobs INDEXED BY role_jobs_available WHERE available_at <= ? LIMIT 1").get(now)) return null;
+    const top = this.db.prepare("SELECT priority FROM role_jobs INDEXED BY role_jobs_due WHERE available_at <= ? ORDER BY priority DESC LIMIT 1").get(now);
+    if (!top) return null;
+    const priority = Number(top.priority);
+    const next = this.db.prepare(`SELECT * FROM role_jobs INDEXED BY role_jobs_due
+      WHERE priority = ? AND guild_id > ? AND available_at <= ? ORDER BY guild_id, available_at, rowid LIMIT 1`).get(priority, afterGuild, now)
+      ?? this.db.prepare(`SELECT * FROM role_jobs INDEXED BY role_jobs_due
+      WHERE priority = ? AND guild_id <= ? AND available_at <= ? ORDER BY guild_id, available_at, rowid LIMIT 1`).get(priority, afterGuild, now);
+    return next as unknown as RoleJob ?? null;
   }
   progressJob(job: RoleJob, remainingRoleIds: string[]) {
     this.db.prepare("UPDATE role_jobs SET role_ids=? WHERE guild_id=? AND discord_id=? AND version=?")

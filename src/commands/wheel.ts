@@ -39,7 +39,7 @@ export function createWheelCommand(dependencies: Dependencies = {}) {
     return sessions.create({ kind, ownerId: i.user.id, guildId: i.guildId!, channelId: i.channelId!, messageId, data }, now());
   }
   function current(p: WheelPreset): WheelPreset {
-    const saved = store.list(p.guildId).find(value => value.id === p.id);
+    const saved = store.get(p.guildId, p.id);
     if (!saved || saved.revision !== p.revision) throw new CommandError('Preset changed or removed. Reopen /wheel action:presets.');
     return saved;
   }
@@ -126,7 +126,7 @@ export function createWheelCommand(dependencies: Dependencies = {}) {
       sessions.get(id, i.user.id, binding, now());
       if (session.kind === 'wheel-picker') {
         if (!/^pick[01]$/.test(action) || !i.isStringSelectMenu()) throw new CommandError('Reopen /wheel action:presets.');
-        const p = store.list(i.guildId).find(preset => preset.id === i.values[0]);
+        const p = store.get(i.guildId, i.values[0]);
         if (!p) throw new CommandError('Preset changed or unavailable. Reopen /wheel action:presets.');
         session.kind = 'wheel-editor';
         session.data = { preset: p, expected: p.revision, remove: (session.data as Picker).remove } satisfies WheelEditor;

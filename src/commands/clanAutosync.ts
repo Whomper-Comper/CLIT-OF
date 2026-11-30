@@ -27,18 +27,24 @@ export async function runClanAutosync(guild: Guild, include: string, exclude: st
     await authorize();
     const links = humanMemberLinks(db.getEffectiveLinks(guild.id), members);
     const discovered = new Set<string>();
-    const assertBindings = () => {
-      for (const link of links) {
-        const member = (guild.members.cache ?? members).get(link.discord_id);
-        if (!members.has(link.discord_id) || !member || member.user.bot || !identityBindingCurrent(guild.id, link)) {
-          throw new CommandError("Server membership or identity links changed during clan discovery. Run Auto sync again.");
-        }
+    const assertLink = (link: (typeof links)[number], currentLinks?: Map<string, (typeof links)[number]>) => {
+      const member = (guild.members.cache ?? members).get(link.discord_id);
+      const valid = currentLinks
+        ? (() => { const cur = currentLinks.get(link.discord_id); return !!cur && cur.openfront_id === link.openfront_id && cur.linked_at === link.linked_at; })()
+        : identityBindingCurrent(guild.id, link);
+      if (!members.has(link.discord_id) || !member || member.user.bot || !valid) {
+        throw new CommandError("Server membership or identity links changed during clan discovery. Run Auto sync again.");
       }
+    };
+    const assertBindings = () => {
+      const currentLinks = new Map(db.getEffectiveLinks(guild.id).map(link => [link.discord_id, link]));
+      for (const link of links) assertLink(link, currentLinks);
     };
     const authorizeProvision = async () => { await authorize(); assertBindings(); };
     for (const link of links) {
       const profile = await openfrontApi.getPlayerProfile(link.openfront_id, { fresh: true });
-      await authorizeProvision();
+      await authorize();
+      assertLink(link);
       if (!profile || !Array.isArray(profile.clans)) {
         throw new CommandError("Could not discover every linked member's clans. No new mappings were created; try again later.");
       }

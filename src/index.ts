@@ -107,9 +107,11 @@ client.on(Events.InteractionCreate, (interaction) => lifecycle.run(async () => {
         return;
       }
     }
-    if (await handleCommunityInteraction(interaction)) return;
-    if (await handleConfigInteraction(interaction, clanSyncService)) return;
-    if (await handleStatsInteraction(interaction)) return;
+    if (interaction.isMessageComponent() || interaction.isModalSubmit()) {
+      if (await handleCommunityInteraction(interaction)) return;
+      if (await handleConfigInteraction(interaction, clanSyncService)) return;
+      if (await handleStatsInteraction(interaction)) return;
+    }
     if (!interaction.isChatInputCommand()) return;
 
     const command = commandsByName.get(interaction.commandName);

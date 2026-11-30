@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { CommandError } from "../commandError.js";
 import { withCommunityTransaction } from "./transactions.js";
-import { DeliveryStore } from "./deliveries.js";
+import { DeliveryStore, decodeDelivery } from "./deliveries.js";
 import type { DeliveryJob } from "./types.js";
 export interface EventDraftInput {
   guildId: string;
@@ -189,9 +189,8 @@ export class EventStore {
     return { entries, pages };
   }
   deliveryJobs(guildId: string, eventId: string): DeliveryJob[] {
-    const rows = this.sql.prepare(`SELECT id FROM community_deliveries WHERE guild_id=? AND kind IN ('event_publish','event_update','event_reminder')
-      AND subject_id=? AND status NOT IN ('sent','cancelled') ORDER BY updated_at DESC,id DESC LIMIT 5`).all(guildId, eventId);
-    return rows.map(row => this.deliveries.get(String(row.id))!);
+    return this.sql.prepare(`SELECT * FROM community_deliveries WHERE guild_id=? AND kind IN ('event_publish','event_update','event_reminder')
+      AND subject_id=? AND status NOT IN ('sent','cancelled') ORDER BY updated_at DESC,id DESC LIMIT 5`).all(guildId, eventId).map(decodeDelivery);
   }
   signups(guildId: string, eventId: string): EventSignup[] {
     return this.sql.prepare("SELECT * FROM community_event_signups WHERE event_id=? AND guild_id=? ORDER BY sequence").all(eventId, guildId)
@@ -287,21 +286,32 @@ export class EventStore {
         throw new CommandError("Event creator and destination cannot change.");
       }
       const data = validate({ ...e, ...changes }, now);
-      const occupancy = this.participants(guildId, id);
-      if (occupancy.confirmed > data.capacity) {
+      const counts = this.sql.prepare(`SELECT state,squad_id,COUNT(*) AS n FROM community_event_signups
+        WHERE event_id=? AND guild_id=? GROUP BY state,squad_id`).all(id, guildId);
+      let confirmed = 0;
+      const squadConfirmed: Record<string, number> = Object.create(null);
+      const occupied = new Set<string | null>();
+      for (const row of counts) {
+        const squadId = row.squad_id === null ? null : String(row.squad_id);
+        occupied.add(squadId);
+        if (row.state === 'confirmed') {
+          confirmed += Number(row.n);
+          if (squadId !== null) squadConfirmed[squadId] = Number(row.n);
+        }
+      }
+      if (confirmed > data.capacity) {
         throw new CommandError("Capacity is below confirmed occupancy.");
       }
-      const occupied = this.sql.prepare('SELECT DISTINCT squad_id FROM community_event_signups WHERE event_id=? AND guild_id=?').all(id, guildId);
-      for (const s of occupied) {
-        if (s.squad_id !== null && !data.squads.some(t => t.id === s.squad_id)) {
+      for (const squadId of occupied) {
+        if (squadId !== null && !data.squads.some(t => t.id === squadId)) {
           throw new CommandError("An occupied squad cannot be removed.");
         }
-        if (s.squad_id === null && data.squads.length) {
+        if (squadId === null && data.squads.length) {
           throw new CommandError("Move existing members before introducing squads.");
         }
       }
       for (const squad of data.squads) {
-        if ((occupancy.squadConfirmed[squad.id] ?? 0) > squad.capacity) {
+        if ((squadConfirmed[squad.id] ?? 0) > squad.capacity) {
           throw new CommandError("Squad capacity is below confirmed occupancy.");
         }
       }
@@ -417,9 +427,11 @@ export class EventStore {
       const e = this.open(guildId, id, now);
       // Confirmed occupancy is capped at 100; inspect at most 200 FIFO reserves per pass.
       const confirmed = this.sql.prepare("SELECT discord_id FROM community_event_signups WHERE event_id=? AND guild_id=? AND state='confirmed' LIMIT 100").all(id, guildId);
+      let removeSignup: ReturnType<DatabaseSync['prepare']> | undefined;
+      let confirmSignup: ReturnType<DatabaseSync['prepare']> | undefined;
       for (const s of confirmed) {
         if (!eligibleMembers.has(String(s.discord_id))) {
-          this.sql.prepare("DELETE FROM community_event_signups WHERE event_id=? AND discord_id=?").run(id, s.discord_id!);
+          (removeSignup ??= this.sql.prepare("DELETE FROM community_event_signups WHERE event_id=? AND discord_id=?")).run(id, s.discord_id!);
         }
       }
       let remaining = 200;
@@ -436,10 +448,10 @@ export class EventStore {
           }
           remaining--;
           if (!eligibleMembers.has(String(s.discord_id))) {
-            this.sql.prepare("DELETE FROM community_event_signups WHERE event_id=? AND discord_id=?").run(id, s.discord_id!);
+            (removeSignup ??= this.sql.prepare("DELETE FROM community_event_signups WHERE event_id=? AND discord_id=?")).run(id, s.discord_id!);
           }
           else {
-            this.sql.prepare("UPDATE community_event_signups SET state='confirmed' WHERE event_id=? AND discord_id=?").run(id, s.discord_id!);
+            (confirmSignup ??= this.sql.prepare("UPDATE community_event_signups SET state='confirmed' WHERE event_id=? AND discord_id=?")).run(id, s.discord_id!);
             seats--;
           }
         }
@@ -472,8 +484,9 @@ export class EventStore {
         this.deliveries.cancelSubject(guildId, 'event_reminder', id, now);
         return;
       }
-      const users = this.sql.prepare(`SELECT discord_id FROM community_event_signups WHERE event_id=? AND guild_id=?
-        AND state='confirmed' AND reminder=1 ORDER BY sequence LIMIT 100`).all(id, guildId).map(r => String(r.discord_id));
+      // Constrain via community_signup_counts so at most 100 confirmed rows are inspected instead of thousands of reserves.
+      const users = this.sql.prepare(`SELECT discord_id FROM community_event_signups INDEXED BY community_signup_counts
+        WHERE event_id=? AND guild_id=? AND state='confirmed' AND reminder=1 ORDER BY sequence LIMIT 100`).all(id, guildId).map(r => String(r.discord_id));
       for (let offset = 0;offset < users.length;offset += 40) {
         const part = offset / 40;
         this.sql.prepare('INSERT INTO community_event_reminder_parts VALUES(?,?,?,?,?)').run(guildId, id, revision, part, JSON.stringify(users.slice(offset, offset + 40)));
@@ -499,20 +512,23 @@ export class EventStore {
       .all(job.guildId, job.subjectId, job.revision, job.part).map(row => String(row.discord_id));
   }
   maintain(guildId: string, now: number): void {
+    const closing = this.sql.prepare(`SELECT id FROM community_events WHERE guild_id=? AND status='scheduled'
+      AND closed_card=0 AND start_at<=? ORDER BY start_at LIMIT 20`).all(guildId, now);
+    const ending = this.sql.prepare(`SELECT id FROM community_events WHERE guild_id=? AND status='scheduled'
+      AND end_at<=? ORDER BY end_at LIMIT 20`).all(guildId, now);
+    if (!closing.length && !ending.length) return;
     withCommunityTransaction(this.sql, () => {
-      const closing = this.sql.prepare(`SELECT id FROM community_events WHERE guild_id=? AND status='scheduled'
-        AND closed_card=0 AND start_at<=? ORDER BY start_at LIMIT 20`).all(guildId, now);
+      const markClosed = closing.length ? this.sql.prepare('UPDATE community_events SET closed_card=1,promotion_due=0,reminder_at=NULL WHERE id=?') : null;
       for (const row of closing) {
         const id = String(row.id);
-        this.sql.prepare('UPDATE community_events SET closed_card=1,promotion_due=0,reminder_at=NULL WHERE id=?').run(id);
+        markClosed!.run(id);
         this.deliveries.cancelSubject(guildId, 'event_reminder', id, now);
         this.queueUpdate(guildId, id, now);
       }
-      const ending = this.sql.prepare(`SELECT id FROM community_events WHERE guild_id=? AND status='scheduled'
-        AND end_at<=? ORDER BY end_at LIMIT 20`).all(guildId, now);
+      const markFinished = ending.length ? this.sql.prepare("UPDATE community_events SET status='finished',closed_card=1,promotion_due=0,reminder_at=NULL WHERE id=?") : null;
       for (const row of ending) {
         const id = String(row.id);
-        this.sql.prepare("UPDATE community_events SET status='finished',closed_card=1,promotion_due=0,reminder_at=NULL WHERE id=?").run(id);
+        markFinished!.run(id);
         this.deliveries.cancelSubject(guildId, 'event_reminder', id, now);
         this.queueUpdate(guildId, id, now);
       }

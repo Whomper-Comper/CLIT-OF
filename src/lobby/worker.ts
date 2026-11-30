@@ -1,5 +1,5 @@
 import type { Client, Message } from "discord.js";
-import { matches, type Lobby, type LobbySnapshot } from "./model.js";
+import { eligibleNormalizedLobbies, matches, matchesNormalized, normalizeRule, type Lobby, type LobbySnapshot } from "./model.js";
 import { LobbyStore, type Notification } from "./store.js";
 import { alertMessage } from "./messages.js";
 interface Feed {
@@ -95,22 +95,39 @@ export class LobbyWorker {
   private async run(): Promise<void> {
     const now = this.now();
     this.store.expire(now);
-    const snapshot = this.feed.snapshot();
-    this.store.prune(now, snapshot?.lobbies ?? []);
-    if (snapshot && now - snapshot.observedAt < 30000)
-      for (const s of this.store.candidates(20, now)) {
-        const rules = this.store.rules(s.guild, s.user);
-        const matching = snapshot.lobbies.filter((l) =>
-          rules.some((rule) => matches(rule, l, now)),
-        );
-        const handled = this.store.handledLobbies(s.guild, s.user, matching);
-        for (const l of matching)
-          if (
-            !handled.has(JSON.stringify([l.source, l.id])) &&
-            this.store.select(s.guild, s.user, l, now)
-          )
-            break;
+    let snapshotLoaded = false;
+    let snapshot: LobbySnapshot | null = null;
+    const getSnapshot = () => {
+      if (!snapshotLoaded) {
+        snapshotLoaded = true;
+        snapshot = this.feed.snapshot();
       }
+      return snapshot;
+    };
+    this.store.prune(now, () => getSnapshot()?.lobbies ?? []);
+    if (this.store.hasSearching()) {
+      const current = getSnapshot();
+      if (current && now - current.observedAt < 30000) {
+        const eligible = eligibleNormalizedLobbies(current.lobbies, now);
+        for (const s of this.store.candidates(20, now)) {
+          if (!eligible.length) continue;
+          const rules = this.store.rules(s.guild, s.user).map(normalizeRule);
+          if (!rules.length) continue;
+          const matching: Lobby[] = [];
+          for (const entry of eligible) {
+            if (rules.some((rule) => matchesNormalized(rule, entry))) matching.push(entry.lobby);
+          }
+          if (!matching.length) continue;
+          const handled = this.store.handledLobbies(s.guild, s.user, matching);
+          for (const l of matching)
+            if (
+              !handled.has(JSON.stringify([l.source, l.id])) &&
+              this.store.select(s.guild, s.user, l, now)
+            )
+              break;
+        }
+      }
+    }
     let requests = 8,
       sends = 4;
     const request = () => {

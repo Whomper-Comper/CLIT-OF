@@ -36,6 +36,11 @@ export class WheelStore {
     return this.sql.prepare('SELECT payload FROM community_wheel_presets WHERE guild_id=? ORDER BY rowid LIMIT 50')
       .all(guildId).map(row => JSON.parse(String(row.payload)) as WheelPreset);
   }
+  get(guildId: string, presetId: string): WheelPreset | null {
+    this.seed(guildId);
+    const row = this.sql.prepare('SELECT payload FROM community_wheel_presets WHERE guild_id=? AND id=?').get(guildId, presetId);
+    return row ? JSON.parse(String(row.payload)) as WheelPreset : null;
+  }
   save(input: WheelPreset, expectedRevision: number): WheelPreset {
     const valid = validateWheelPreset(input);
     this.seed(valid.guildId);

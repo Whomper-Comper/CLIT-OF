@@ -128,6 +128,7 @@ The suites below cover foundation, community and lobby behavior. Cross-cutting c
 | `test/stats-line-graph-efficiency.test.mjs` | Decoded-pixel equivalence to the prior renderer, spikes/duplicates/rounding boundaries and reduced dense-chart raster writes with unchanged observations |
 | `test/lobby-query-index.test.mjs` | Bounded ordered due-candidate selection under large mixed backlogs; four recovery statuses, exact cutoff/ties, legacy index upgrade, repeat initialization, custom-index preservation and rollback |
 | `test/lobby-feed-counts.test.mjs` | Owned count-state/index reuse; defensive old/new snapshots and point copies; partial/zero/duplicate/unknown counts, source/replacement/freshness/invalidation, and post-await capacity/rule rechecks |
+| `test/bot-optimizations.test.mjs` | Indexed role-queue/guild-link/clan-history/Elo/lobby-review/retention query plans, batched deletion-feed purges, full-keyset bingo paging, lazy idle lobby ticks, bounded Elo graph hash keys, linear autosync discovery, shared pending rosters, deduplicated doctor channel fetches, non-churning session timers and idempotent index rollback |
 
 ## Adding or changing a command
 
