@@ -8,6 +8,7 @@ This reference describes the commands registered by `src/commands/index.ts` and 
 - [Visibility and permissions](#visibility-and-permissions)
 - [/link](#link)
 - [/unlink](#unlink)
+- [Disabled commands](#disabled-commands)
 - [/whois](#whois)
 - [/stats](#stats)
 - [/dice](#dice)
@@ -29,9 +30,13 @@ This reference describes the commands registered by `src/commands/index.ts` and 
 
 Type `/` in Discord, choose the bot's command, then fill in Discord's named input fields. Examples below use `option:value` to describe those fields. Select users, roles and channels through Discord's picker; example names such as `@Alice`, `@ClanManager`, and `#clan-log` are illustrative.
 
-`/clan`, `/debug`, `/bingo`, `/availability`, `/event`, `/onboarding`, `/wheel`, `/milestones`, and `/lobby` have one required **action option**. Use `/bingo action:view` or `/clan action:sync`. For `/bingo`, `/availability`, `/event`, `/onboarding`, `/wheel`, `/milestones` and `/lobby`, missing required inputs and inputs belonging to another action produce a private actionable error before work begins. Clan/debug input behavior is described in their own sections. Discord can show a friendly label for a choice while its underlying value is the value documented here. Existing subcommand registrations remain accepted during rollout, but new registrations use action choices; guild and global registrations must be updated separately.
+`/clan`, `/debug`, `/availability`, `/event` and `/onboarding` have one required **action option**. Use `/availability action:view` or `/clan action:sync`. For `/availability`, `/event` and `/onboarding`, missing required inputs and inputs belonging to another action produce a private actionable error before work begins. Clan/debug input behavior is described in their own sections. Discord can show a friendly label for a choice while its underlying value is the value documented here. Existing subcommand registrations remain accepted during rollout, but new registrations use action choices; guild and global registrations must be updated separately.
 
-There are sixteen registered commands: `/link`, `/unlink`, `/whois`, `/stats`, `/clan`, `/config`, `/debug`, `/dice`, `/availability`, `/event`, `/onboarding`, `/wheel`, `/milestones`, `/bingo`, `/duel`, and `/lobby`. `/config`, `/clan`, `/debug`, `/availability`, `/event`, `/onboarding`, `/wheel`, `/milestones`, `/bingo`, `/duel`, and `/lobby` are explicitly server-only. The other builders do not declare a server-only context; availability outside servers also depends on the application's installation and Discord command contexts. In a DM, identity lookups use verified bot-wide links, not server approvals.
+There are twelve registered commands: `/link`, `/unlink`, `/whois`, `/stats`, `/clan`, `/config`, `/debug`, `/dice`, `/availability`, `/event`, `/onboarding` and `/duel`. `/config`, `/clan`, `/debug`, `/availability`, `/event`, `/onboarding` and `/duel` are explicitly server-only.
+
+### Disabled commands
+
+`/wheel`, `/milestones`, `/bingo` and `/lobby` are disabled so the bot focuses on account linking. They are not in the registry; re-register commands in each scope (guild and global separately) to remove them from Discord. Their background work does not run, their saved data is retained, and old buttons or menus from these features reply privately that the feature is disabled. Their sections below are kept as reference for re-enabling them. The other builders do not declare a server-only context; availability outside servers also depends on the application's installation and Discord command contexts. In a DM, identity lookups use verified bot-wide links, not server approvals.
 
 ### Accepted identity inputs
 
@@ -96,6 +101,8 @@ To remove only a particular server approval as staff, use `/clan action:unlink u
 | `openfront_id` | Exactly one of this or `user` | Public ID/profile link, or Discord ID/mention |
 
 The public identity card includes the OpenFront profile, public ID, linked Discord user when known, saved link scope, live clans, and account creation date when available. In a server, an effective link is a verified bot-wide identity or an eligible approval in that server. A direct public-ID lookup can work without a saved link and may show the Discord connection from the profile itself.
+
+When the player belongs to more than ten clans, the Clans field shows ten per page with **Previous clans**/**Next clans** buttons, and the field title shows the total and page number (for example `Clans (23) — page 1/3`). Only the person who ran `/whois` can change pages; the buttons belong to the original message and expire after ten minutes. Pages reuse the profile loaded by the command rather than refetching it. If the looked-up link is removed or replaced, the buttons are removed and the command must be rerun.
 
 If a saved link exists but OpenFront fails, the card can show the saved identity and clearly mark unavailable live membership. A missing profile does not silently erase a saved link. If neither a link nor a profile is available, the command fails. Use `/stats` for results and charts. Per-user cooldown: 3 seconds.
 
@@ -352,6 +359,8 @@ Community officers can use `/onboarding action:status user:@Member clan:MARS` fo
 
 ## Statistic milestones
 
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
+
 `/milestones action:view` privately shows your linked account's earned and upcoming public Team lifetime milestones. Initial observations and newly added thresholds earn quietly. Refresh retries unavailable statistics; saved earned cards remain visible during an upstream outage or when announcements are off. Current OpenFront clan membership is required to save a new observation; a Discord approval role alone does not qualify.
 
 `/milestones action:configure` is private and requires Manage Server or the configured manager role. Select a text or announcement channel, optionally edit up to ten ascending unique positive integer thresholds for each metric, enable announcements, and press **Save**. Either threshold list may be empty; both empty pauses automatic profile polling. Draft changes do not apply until saved. Private menus expire after ten minutes and bind their owner, server, channel and message. Every configuration action refreshes access; a changed saved revision requires Refresh or reopening the menu.
@@ -379,7 +388,7 @@ For bot installation, command registration and service failures, continue with [
 
 ## Community command option schema
 
-All seven community commands are server-only. The complete option schema below supplements the flows in this reference; `required` is explicit and every other option is optional.
+The registered community commands are server-only. Rows for `/wheel`, `/milestones` and `/bingo` describe the disabled commands. The complete option schema below supplements the flows in this reference; `required` is explicit and every other option is optional.
 
 | Action | Options and defaults |
 | --- | --- |
@@ -405,6 +414,8 @@ Community officers hold the configured manager role or a configured clan officer
 
 ## Curated challenge wheel
 
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
+
 `/wheel action:spin` publicly draws one enabled complete hosting package and then one map from that package. Settings are never randomized separately. The card includes the selected map, mode/teams, difficulty, bots/nations, map size, disabled units, gold/troop donations, spawn, infinite resources, instant build and hosting instructions. These are compatible suggested settings for a human OpenFront host; competitive balance is not guaranteed. Each member may spin once per five seconds.
 
 Officers use `/wheel action:presets` to choose a package, `/wheel action:add` to create one, `/wheel action:edit [id]` to edit and `/wheel action:remove [id]` to confirm removal. Omitting the ID opens a private chooser. **Edit basics**, **Edit hosting**, and **Edit options** open ordinary five-field forms; use comma-separated maps/disabled units and yes/no options. Review the complete private preview and press **Save preset** explicitly. **Enable/Disable preset** changes the preview until saved. Allowed maps are World, Europe, Black Sea and Caribbean; the chooser lists supported units. Names allow 80 characters and instructions 1000. Each guild permits 50 presets and each package up to ten distinct supported maps.
@@ -414,6 +425,8 @@ Six editable starters appear once per guild: Classic clan teams, Squad skirmish,
 Officer spinners receive a separate private **Create event draft** button. It copies the exact selected settings and instructions into an unpublished event draft; later preset edits/removals do not change that copy. Review the proposed date in event management before publishing. No members are automatically signed up. Private wheel controls belong to their opener, server, channel and original private message, expire after ten minutes, and recheck current officer access. Reopen `/wheel action:presets` after a stale revision.
 
 ## Shared server bingo
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 `/bingo action:view` privately shows the current shared 5×5 board and links to its canonical public message. The public card shows five numbered rows, current completion/progress and completed lines, with **Refresh** and **Claim a cell**. Long labels are shortened on the card; `/bingo action:view cell:14` reads the full immutable challenge. The center (13) is free.
 
@@ -428,6 +441,8 @@ Automatic progress uses retained observed public Team sessions and current linke
 Paused/failed/uncertain deliveries appear in `/bingo action:create` for unpublished drafts and `/bingo action:review` for active boards. **Retry / reconcile** rechecks officer access and deliberately retries after permissions are corrected. An uncertain accepted post is reconciled using its existing bot recovery marker; an unproven outcome stays reviewable without an automatic duplicate publication.
 
 ## Live OpenFront lobby alerts
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 `/lobby` slash commands are server-only. Alert buttons also work in DMs. No OpenFront account link is required.
 

@@ -13,25 +13,27 @@ const { db } = await import("../dist/db.js");
 const { commandsByName } = await import("../dist/commands/index.js");
 const { handleCommunityInteraction } = await import("../dist/community/interactions.js");
 const { milestonesCommand } = await import("../dist/commands/milestones.js");
+const { DISABLED_FEATURE_MESSAGE } = await import("../dist/commands/disabledFeatures.js");
 const { defaultBingoObjectives } = await import("../dist/community/bingo.js");
 const { communitySessions } = await import("../dist/community/sessions.js");
 const route = client.listeners(Events.InteractionCreate)[0];
 test('registry preserves registration and community dispatch order', async () => {
   const { commands, communityCommands } = await import('../dist/commands/index.js');
-  assert.deepEqual(commands.map(c => c.data.name), ['link', 'unlink', 'whois', 'stats', 'clan', 'config', 'debug', 'dice', 'availability', 'event', 'onboarding', 'wheel', 'milestones', 'bingo', 'duel', 'lobby']);
+  assert.deepEqual(commands.map(c => c.data.name), ['link', 'unlink', 'whois', 'stats', 'clan', 'config', 'debug', 'dice', 'availability', 'event', 'onboarding', 'duel']);
   assert.equal(commandsByName.size, commands.length);
-  assert.deepEqual(communityCommands?.map(c => c.data.name), ['lobby', 'event', 'availability', 'onboarding', 'wheel', 'milestones', 'bingo', 'duel']);
+  assert.deepEqual(communityCommands?.map(c => c.data.name), ['event', 'availability', 'onboarding', 'duel']);
+  for (const disabled of ['wheel', 'milestones', 'bingo', 'lobby']) assert.equal(commandsByName.has(disabled), false, disabled);
 });
 
 test('central routing awaits registry autocomplete and stops dispatch', async () => {
-  const command = commandsByName.get('lobby');
+  const command = commandsByName.get('event');
   const original = command.autocomplete;
   const calls = [];
   command.autocomplete = async () => { await Promise.resolve(); calls.push('autocomplete'); };
   try {
-    await route(interaction({ isAutocomplete: () => true, commandName: 'lobby' }));
+    await route(interaction({ isAutocomplete: () => true, commandName: 'event' }));
     assert.deepEqual(calls, ['autocomplete']);
-  } finally { command.autocomplete = original; }
+  } finally { if (original) command.autocomplete = original; else delete command.autocomplete; }
 });
 
 test('community routing awaits handlers and stops at the first match', async () => {
@@ -47,7 +49,7 @@ test('community routing awaits handlers and stops at the first match', async () 
   });
   try {
     assert.equal(await handleCommunityInteraction(interaction()), true);
-    assert.deepEqual(calls, ['lobby', 'event']);
+    assert.deepEqual(calls, ['event', 'availability']);
   } finally { communityCommands.forEach((c, n) => { c.handleInteraction = originals[n]; }); }
 });
 after(async () => { await client.destroy(); db.close(); mock.restoreAll(); });
@@ -97,12 +99,9 @@ test('persistent community prefixes reject forged saved bindings without changin
     title: 'private integration title', description: '', startAt: now + 3600000,
     durationMinutes: 60, capacity: 20, squads: [], reminderMinutes: 0 }, now);
   db.community.events.publish(guildId, event.id, event.revision, 'saved-message');
-  const draft = db.community.bingo.createDraft(guildId, 'saved-channel', defaultBingoObjectives(), null, now);
-  const board = db.community.bingo.publish(guildId, draft.id, draft.revision, 'saved-message');
   const duel = db.community.duels.invite({ guildId, channelId: 'saved-channel', messageId: null }, 'a', 'b', now);
   db.community.duels.bindMessage(guildId, duel.id, duel.revision, 'saved-message');
-  const ids = [`event:${event.id}:join:${event.revision}`, `bingo:${board.id}:claim:${board.revision}`,
-    `clit-duel:${duel.id}:accept`];
+  const ids = [`event:${event.id}:join:${event.revision}`, `clit-duel:${duel.id}:accept`];
   const snapshot = () => db.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'community_%' ORDER BY name")
     .all().map(({ name }) => [name, db.db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]);
   try {
@@ -132,8 +131,6 @@ test('each valid private route succeeds before owner, guild, channel and message
   const event = db.community.events.createDraft({ guildId, channelId: 'saved-channel', creatorId: 'owner',
     title: 'private integration title', description: '', startAt: now + 3600000,
     durationMinutes: 60, capacity: 20, squads: [], reminderMinutes: 0 }, now);
-  const board = db.community.bingo.createDraft(guildId, 'saved-channel', defaultBingoObjectives(), null, now);
-  const preset = db.community.wheel.list(guildId)[0];
   db.setManagerRole(guildId, 'manager');
   const member = { id: 'owner', user: { id: 'owner', bot: false },
     roles: { cache: new Collection([['manager', true]]) }, permissions: { has: () => true } };
@@ -142,9 +139,6 @@ test('each valid private route succeeds before owner, guild, channel and message
     ['evtmenu', 'event-manage', { eventId: event.id, revision: event.revision }, 'details', 'modal'],
     ['availability', 'availability', { targetId: 'owner', revision: 0, page: 0, selected: null }, 'next', 'update'],
     ['onboarding', 'onboarding-status', { targetId: 'owner', clanTag: 'TEST', page: 0, lastAction: -Infinity, busy: false }, 'refresh', 'edit'],
-    ['wheel', 'wheel-editor', { preset, expected: preset.revision, remove: false }, 'basics', 'modal'],
-    ['milestones', 'milestones-configure', { draft: db.community.settings.get(guildId), selectedJob: null, page: 0, busy: false }, 'thresholds', 'modal'],
-    ['bingomenu', 'bingo-draft', { boardId: board.id, revision: board.revision }, 'edit', 'modal'],
   ];
   const snapshot = () => db.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'community_%' ORDER BY name")
     .all().map(({ name }) => [name, db.db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]);
@@ -237,60 +231,58 @@ function bingoControl(guildId) {
     async showModal(modal) { this.modal = modal; this.replied = true; } });
 }
 
-test('community router awaits the unrelated milestones result and reaches a valid bingo claim control', async () => {
-  const guildId = 'router-bingo-direct';
-  try {
-    const i = bingoControl(guildId);
-    assert.equal(await milestonesCommand.handleInteraction(i), false);
-    assert.equal(await handleCommunityInteraction(i), true);
-    assert.match(i.modal.toJSON().custom_id, /^bingomenu:/);
-    assert.equal(i.modal.toJSON().components.length, 3);
-  } finally { db.community.purgeGuild(guildId); }
-});
-
-test('actual interaction event opens bingo controls before legacy routing', async () => {
-  const guildId = 'router-bingo-event';
-  try {
-    const i = bingoControl(guildId);
-    await route(i);
-    assert.ok(i.modal, 'the actual event route must open the private claim form');
-    assert.equal(i.replies.length, 0);
-    assert.equal(i.followups.length, 0);
-  } finally { db.community.purgeGuild(guildId); }
-});
-
-test('milestones controls still resolve true and unrelated legacy prefixes fall through without type probing', async () => {
-  const guildId = 'router-milestones';
+test('stale controls of disabled features get one private notice and change no saved state', async () => {
+  const guildId = 'router-disabled';
+  const snapshot = () => db.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'community_%' ORDER BY name")
+    .all().map(({ name }) => [name, db.db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]);
   const session = communitySessions.create({ kind: 'milestones-configure', ownerId: 'router-user', guildId,
     channelId: 'router-channel', messageId: 'router-private',
     data: { draft: db.community.settings.get(guildId), selectedJob: null, page: 0, busy: false, lastRead: -Infinity } }, Date.now());
   try {
-    const i = interaction({ guildId, channelId: 'router-channel', user: { id: 'router-user' },
-      guild: { id: guildId, members: { fetch: async () => ({ permissions: { has: () => true } }) } },
-      message: { id: 'router-private' }, customId: `milestones:${session.id}:thresholds`,
-      async showModal(modal) { this.modal = modal; } });
-    assert.equal(await handleCommunityInteraction(i), true);
-    assert.match(i.modal.toJSON().custom_id, /^milestones:/);
-    assert.equal(await handleCommunityInteraction({ customId: 'whois-stats:legacy' }), false);
-    const legacy = interaction();
-    await route(legacy);
-    assert.equal(legacy.replies.length, 1);
-    assert.equal(legacy.replies[0].flags, MessageFlags.Ephemeral);
+    const bingo = bingoControl(guildId);
+    const before = snapshot();
+    const controls = [bingo, ...['bingomenu:x:edit', `milestones:${session.id}:thresholds`, 'wheel:x:save', 'lobby:continue:1']
+      .map(customId => interaction({ guildId, guild: { id: guildId }, channelId: 'router-channel', user: { id: 'router-user' },
+        message: { id: 'router-private' }, customId, async showModal(modal) { this.modal = modal; } }))];
+    for (const i of controls) {
+      await route(i);
+      assert.equal(i.modal, undefined, i.customId);
+      assert.equal(i.replies.length, 1, i.customId);
+      assert.equal(i.replies[0].flags, MessageFlags.Ephemeral, i.customId);
+      assert.equal(i.replies[0].content, DISABLED_FEATURE_MESSAGE, i.customId);
+      assert.deepEqual(snapshot(), before, i.customId);
+    }
   } finally {
     communitySessions.delete(session.id);
     db.community.purgeGuild(guildId);
   }
 });
 
-test('actual central event routes a saved lobby continuation from a DM',async()=>{
- const guildId='router-lobby-dm',now=Date.now(),s=db.community.lobbies;
- s.configure(guildId,true,'fallback',now);s.watch(guildId,'owner',{name:'World',map:'World'},now);
- const n=s.select(guildId,'owner',{source:'https://blue.openfront.io',id:'a1234567',map:'World',mode:'Team',category:'team',players:12,capacity:100,startsAt:now+60000,restricted:false},now);s.delivered(n.id,'dm','lobby-message',now);
- client.guilds.cache.set(guildId,{id:guildId,members:{fetch:async()=>({id:'owner',user:{bot:false}})}});
- try{
-  const i=interaction({client,guildId:null,channelId:'dm',user:{id:'owner'},customId:`lobby:continue:${n.id}`,message:{id:'lobby-message',edit:async()=>{}},deferReply:async function(p){this.deferred=true;this.deferPayload=p;}});
-  await route(i);assert.equal(s.search(guildId,'owner').state,'searching');assert.equal(i.edits.length,1);assert.equal(i.deferPayload.flags,MessageFlags.Ephemeral);
- }finally{client.guilds.cache.delete(guildId);db.community.purgeGuild(guildId);}
+test('the dormant milestone handler stays intact while legacy prefixes fall through without type probing', async () => {
+  assert.equal(await milestonesCommand.handleInteraction(interaction({ customId: 'event:other' })), false);
+  assert.equal(await handleCommunityInteraction({ customId: 'whois-stats:legacy' }), false);
+  const legacy = interaction();
+  await route(legacy);
+  assert.equal(legacy.replies.length, 1);
+  assert.equal(legacy.replies[0].flags, MessageFlags.Ephemeral);
+});
+
+test('a saved lobby continuation from a DM is not resumed while lobby alerts are disabled', async () => {
+  const guildId = 'router-lobby-dm', now = Date.now(), s = db.community.lobbies;
+  s.configure(guildId, true, 'fallback', now);
+  s.watch(guildId, 'owner', { name: 'World', map: 'World' }, now);
+  const n = s.select(guildId, 'owner', { source: 'https://blue.openfront.io', id: 'a1234567', map: 'World', mode: 'Team',
+    category: 'team', players: 12, capacity: 100, startsAt: now + 60000, restricted: false }, now);
+  s.delivered(n.id, 'dm', 'lobby-message', now);
+  const state = s.search(guildId, 'owner').state;
+  try {
+    const i = interaction({ client, guildId: null, channelId: 'dm', user: { id: 'owner' }, customId: `lobby:continue:${n.id}`,
+      message: { id: 'lobby-message', edit: async () => {} } });
+    await route(i);
+    assert.equal(s.search(guildId, 'owner').state, state);
+    assert.equal(i.replies.length, 1);
+    assert.equal(i.replies[0].content, DISABLED_FEATURE_MESSAGE);
+  } finally { db.community.purgeGuild(guildId); }
 });
 
 let configSequence = 0;

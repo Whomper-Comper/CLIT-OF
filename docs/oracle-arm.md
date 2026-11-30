@@ -17,6 +17,7 @@ There is **one bot codebase for x86-64 and ARM64**, not separate feature version
 | Linux ARM64 + Node 22 | Full regression suite and runtime gate passed on Ubuntu 24.04 ARM64 | Supports the ARM architecture; Oracle Linux deployment and live Discord smoke checks remain separate |
 | Windows x64 + Node 26.4.0 | Local regression and offline performance measurements passed | Benchmark environment, not a requirement to upgrade the Oracle host to Node 26 |
 | ANT 16.5.c41757b4.0, Windows x64 | Runtime gate failed resolving `node:sqlite` | Cannot replace Node for this bot in the tested configuration |
+| ANT 17.0.2f2c03cb.0 (source review only) | Adds `node:sqlite` and `crypto.randomInt`; `Intl.DateTimeFormat` still ignores `timeZone` and returns no date parts | Still blocked by time-zone handling; not executed. See [ANT 17 review](ant-sqlite.md#ant-17-review-30-november-2026) |
 | ANT on Linux ARM64 / other versions | Not executed or certified by this work | Historical exploration only; do not infer support from another architecture or version |
 
 **Performance disclaimer:** published RAM/query/render measurements compare bot implementations on Windows x64 under Node, not ANT versus Node or ARM versus x86. No ANT speedup or Oracle ARM throughput improvement was measured. More RAM and a different CPU do not guarantee a particular latency or CPU improvement. Run the same workload on the destination before making host-performance claims.
