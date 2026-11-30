@@ -8,7 +8,7 @@ Use this guide to get a server from initial configuration to its first clan nigh
 2. A member with **Manage Server** opens `/config`, selects the manager/config role, and assigns it to the people who will manage the clan.
 3. Configure the clan mappings and member/officer/leader roles. For the new community features, officers are members with the configured manager role or a mapped clan officer/leader role. Manage Server alone grants configuration access; it does not replace those community officer roles.
 4. Give the bot **View Channel**, **Send Messages**, **Embed Links** and **Read Message History** in destinations used for public cards. Keep Server Members Intent enabled. Role synchronization also needs Manage Roles and the correct role hierarchy.
-5. Decide whether to enable the two optional automatic features below. Scheduling, availability, the wheel, manual bingo and dice duels can be used without game collection.
+5. Scheduling, availability, onboarding and dice duels can be used without game collection. Milestones, bingo, the wheel and lobby alerts are [disabled](../README.md#disabled-features); the rows and sections below that mention them are kept as reference for re-enabling.
 
 | Feature | Enablement |
 | --- | --- |
@@ -86,6 +86,8 @@ Before registration or deployment, run `npm test` locally and follow the [operat
 In a test server, check the member and officer views separately: save availability, publish and join an event, opt into a reminder, open onboarding, spin a package, review milestone settings, publish a bingo board and review a manual claim, then accept a duel and refresh its saved result. Confirm that private details remain private and that the public controls work after restarting the bot.
 
 ## Find a live lobby
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 A manager enables `/lobby action:configure enabled:true channel:#lobby-alerts`. Members save preferences with `/lobby action:watch`, using map, mode, category and/or current player-count bounds. The bot sends a DM when all selected conditions match. If Discord blocks the DM, it pings the member in the fallback channel with instructions to enable DMs.
 

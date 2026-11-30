@@ -147,6 +147,8 @@ Bars are scaled relative to the largest displayed value in that chart. Bar lengt
 
 ## Milestone counters and baselines
 
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
+
 Milestone cards use exact public **Team** lifetime games and wins, independently of player match-history collection. They exclude private games, singleplayer, Humans Vs Nations, ranked games, and recent overlapping aggregates. Every selected difficulty bucket must provide nonnegative integer wins, losses, and total, with wins plus losses no greater than total. A reported total may include games without a recorded win or loss; the bot preserves that independent total. Missing, partial, unsafe numeric, or contradictory counters are unavailable and cannot earn milestones; this award rule does not change the existing statistics display.
 
 Thresholds are ascending, unique positive decimal integers, with zero to ten per metric. Either metric or both may have an empty threshold list. Defaults are games at 10, 50, 100, 250, and 500 and wins at 1, 10, 25, 50, and 100. Counters and thresholds remain exact even above the ordinary JavaScript safe integer range.
@@ -412,6 +414,8 @@ No. Linking establishes identity. Optional background collection and interactive
 - [Local weekly period and scheduling calculations](../src/historySchedule.ts).
 
 ## Shared bingo observations
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 Shared bingo game progress uses retained player sessions with collection and player history enabled and a healthy deletion feed. A match must start on or after board creation and before its optional closing time, have a valid end, use Public/Team mode, carry a configured clan tag and belong to a currently eligible effective identity/member. Late collection can contribute an eligible match; a match starting before the board never contributes. Repeated polling counts each account/game pair once, and corrected results can reduce wins and completed lines.
 

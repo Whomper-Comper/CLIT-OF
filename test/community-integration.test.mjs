@@ -36,7 +36,7 @@ function event(f, extra = {}) {
     capacity: 20, squads: [], reminderMinutes: 0, ...extra }, f.now());
 }
 
-test('signup and saved availability complete onboarding and feed bingo through the actual shared runtime', async (t) => {
+test('signup and saved availability complete onboarding while the shared runtime leaves disabled bingo untouched', async (t) => {
   const f = communityFixture();
   try {
     t.mock.method(Date, 'now', f.now);
@@ -59,16 +59,15 @@ test('signup and saved availability complete onboarding and feed bingo through t
     assert.match(status.steps.find(s => s.key === 'event').detail, /not proof of attendance/);
     const service = createCommunityService(f.client, f.db, f.api);
     f.services.push(service);
-    // One persisted source phase per turn: games, then availability, then finalized publication.
+    // Bingo work is disabled: retained boards are not refreshed by the shared runtime.
     for (let n = 0; n < 3; n++) await service.runOnce();
-    assert.equal(f.db.community.bingo.get('g', board.id).cells[11].progress, 1);
-    assert.equal(f.db.community.bingo.listEvidence('g', board.id).filter(e => e.kind === 'availability').length, 1);
+    assert.equal(f.db.community.bingo.get('g', board.id).cells[11].progress, 0);
+    assert.equal(f.db.community.bingo.listEvidence('g', board.id).length, 0);
     await service.stop();
     const calls = JSON.stringify(f.calls);
     await service.runOnce();
     assert.equal(JSON.stringify(f.calls), calls, 'stopped runtime must release no new requests or deliveries');
     f.db.community.availability.clear('g', 'u');
-    assert.equal(f.db.community.bingo.get('g', board.id).cells[11].progress, 0);
     assert.equal((await buildOnboardingStatus(f.guild, 'u', 'MARS', f.db, f.api, f.now())).steps[2].state, 'incomplete');
   } finally { await f.close(); }
 });

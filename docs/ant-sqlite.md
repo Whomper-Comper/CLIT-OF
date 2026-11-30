@@ -2,6 +2,20 @@
 
 Historical investigation: the user subsequently selected Node.js with its built-in SQLite driver and stopped ANT compatibility work. The experiments below remain reference material.
 
+## ANT 17 review (30 November 2026)
+
+**ANT 17.0.2f2c03cb.0** was released on 28 November 2026 with Linux aarch64 glibc and musl assets. This review read the release notes and the tagged source; no ANT binary was downloaded or run, so none of the results below were executed.
+
+| Former blocker | ANT 17 source/notes | Status for this bot |
+| --- | --- | --- |
+| `node:sqlite` missing | Adds `node:sqlite` (`DatabaseSync`, `StatementSync`, `iterate()`, `backup()`, `serialize()`, `constants`) as `src/modules/sqlite.c` plus a JS wrapper. SQLite is bundled on Linux and uses the system library on macOS/Windows | **Probably resolved.** Run `tools/check-runtime.mjs` and the full suite under ANT before relying on it: the probe checks JSON table functions, RETURNING, affected-row counts, ordered iteration and synchronous savepoints, and the bot also needs `VACUUM INTO` backups |
+| `crypto.randomInt` missing | Adds `randomInt()` and `randomFill()` matching Node's API | **Probably resolved**; needs the probe's crypto group to confirm |
+| `intl.timezone-options` failed | `src/modules/intl.c` is essentially unchanged from 16.5. `Intl.DateTimeFormat` stores the `timeZone` option, but `format()` and `formatToParts()` call the C `localtime` function (the host process's zone) and return only hour, minute, second and AM/PM. They ignore `timeZone`, `hourCycle` and the year/month/day/weekday options | **Not resolved.** `src/historySchedule.ts` (weekly recap timing) and `src/community/time.ts` (availability overlaps and event times) need date parts in an IANA zone, so they would compute wrong times |
+
+ANT 17 does contain a Temporal implementation (`src/modules/temporal/zoned_datetime.c`). Moving the bot from `Intl` to `Temporal.ZonedDateTime` would be a separate code change. It would only be worth doing after confirming that ANT's Temporal handles real IANA zones and daylight-saving transitions. Node 22 does not ship Temporal by default, so the bot would need both code paths.
+
+The decision stays the same: keep Node. Re-run the probe when a later ANT release changes `intl.c`'s date-time formatting.
+
 ## Decision and verified scope
 
 Keep the existing Node fallback for the bot. Replacing `node:sqlite` is technically plausible through ANT's native FFI, but is insufficient to run this bot correctly today. No production driver, schema, startup interpreter or dependencies were changed by this investigation.

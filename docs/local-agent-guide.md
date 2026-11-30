@@ -38,8 +38,8 @@ Install only when needed. Set isolated test environment values before importing 
 | Event admission and graceful shutdown | `src/runtimeLifecycle.ts`, wired by `src/index.ts`; drain admitted handlers and service stops before closing storage |
 | API validation, caches and statistics | `src/api.ts`, `src/playerStats.ts`, `src/playerAnalytics.ts` |
 | Stored history, ratings and collection | `src/historyStore.ts`, `src/historyCollector.ts` |
-| Events, availability, milestones, bingo and duels | `src/community/` and their command handlers |
-| Lobby discovery, filters and delivery | `src/lobby/`; read [lobby feed operations](operations.md#lobby-feed-operations) before changing the pinned codec |
+| Events, availability and duels (milestones/bingo dormant) | `src/community/` and their command handlers; disabled-feature notices in `src/commands/disabledFeatures.ts` |
+| Lobby discovery, filters and delivery (disabled) | `src/lobby/`; read [lobby feed operations](operations.md#lobby-feed-operations) before changing the pinned codec |
 
 Use `rg` to find callers, existing behavior and tests before changing a contract. Follow existing validation, access checks, private replies, session bindings and error handling.
 

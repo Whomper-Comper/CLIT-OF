@@ -50,7 +50,7 @@ The bot is one Node.js process, written in strict TypeScript and compiled to ESM
 
 Importing `db.ts` creates the exported database singleton; importing command definitions can therefore open/migrate the database even in the command registration process. Configuration is loaded at module evaluation, so test/environment overrides must precede imports. `validateConfig()` runs in the bot and registration entry points, but it does not remove these import side effects.
 
-The Discord client requests `Guilds` and privileged `GuildMembers` intents and disables automatic mention parsing. At `ClientReady`, it sets its activity, starts role scheduling, history collection, community work, the lobby feed and lobby delivery, then writes an optional readiness marker. The marker proves this process reached ready; it is not continuous API or queue health monitoring. Readiness itself passes through lifecycle admission, so a late ready event cannot restart services during shutdown.
+The Discord client requests `Guilds` and privileged `GuildMembers` intents and disables automatic mention parsing. At `ClientReady`, it sets its activity, starts role scheduling, history collection and community work (event and duel tasks; milestone and bingo tasks are not registered), then writes an optional readiness marker. The lobby feed and lobby delivery worker are disabled and not constructed. The marker proves this process reached ready; it is not continuous API or queue health monitoring. Readiness itself passes through lifecycle admission, so a late ready event cannot restart services during shutdown.
 
 ```mermaid
 flowchart TD
@@ -59,18 +59,19 @@ flowchart TD
     C --> D[Discord ClientReady]
     D --> E[Start role scheduler and cleanup worker]
     D --> F[Start history worker]
-    D --> M[Community and lobby services]
+    D --> M[Community event/duel services]
     D --> G[Write optional readiness marker]
-    H[InteractionCreate] --> N[Community and lobby interactions]
+    H[InteractionCreate] --> N[Community interactions and disabled-feature notices]
     N -->|unhandled| I[Configuration components]
     I -->|unhandled| J[Statistics buttons]
-    J -->|unhandled slash command| K[commandsByName handler]
+    J -->|unhandled| W[Whois clan pages]
+    W -->|unhandled slash command| K[commandsByName handler]
     I --> L[Shared error boundary]
     J --> L
     K --> L
 ```
 
-The interaction boundary handles lobby autocomplete, then offers events to community/lobby controls, configuration, statistics and slash-command handlers. Unknown slash commands receive an actionable error. Expected `CommandError`/`OpenFrontApiError` failures receive controlled wording; unexpected failures are logged and receive a generic fallback. An acknowledged slash command edits its own reply and clears embeds/components. An acknowledged component sends a private follow-up so the original message remains intact. Reply failures, including expired interactions, stay within the event boundary.
+The interaction boundary handles registry autocomplete, then offers events to active community controls, a private notice for stale controls of disabled features (`bingo:`, `bingomenu:`, `wheel:`, `milestones:`, `lobby:`), configuration, statistics, `/whois` clan pages and slash-command handlers. `/whois` clan pages keep the prepared card in a 500-entry, ten-minute `ExpiringSessions` registry bound to the invoker, server and message, and recheck the identity binding on every page change. Unknown slash commands receive an actionable error. Expected `CommandError`/`OpenFrontApiError` failures receive controlled wording; unexpected failures are logged and receive a generic fallback. An acknowledged slash command edits its own reply and clears embeds/components. An acknowledged component sends a private follow-up so the original message remains intact. Reply failures, including expired interactions, stay within the event boundary.
 
 Member join triggers synchronization only when an effective link exists. Member removal purges that guild's associated player history and community records; it does not delete the identity link. Guild removal purges community records. Member role updates can trigger approval-role handling. All callbacks pass through `RuntimeLifecycle`, including synchronous cleanup and readiness.
 
@@ -322,6 +323,8 @@ The 8,761-point alternating fixture performs 19,444,308 → 6,643,104 RGB assign
 
 ## Curated wheel
 
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
+
 `community/wheelPresets.ts` owns the explicit four-map catalog, checked local OpenFront unit/settings types, six approved starter packages and complete compatibility validation. `community/wheel.ts` owns cryptographic package-then-map selection and the SQLite preset store. The `(guild_id,id)` primary key bounds guild reads and revision mutations; `list()` returns at most 50 records. A separate `community_wheel_initialized` marker persists initialization even when every preset is removed. Initialization and writes use composable synchronous transactions, with no Discord await inside them. Guild purge clears both tables.
 
 `commands/wheel.ts` owns the five slash actions, five-second per-user cooldown before draws, fresh authorization, private sessions and copied event draft flow. `wheelForms.ts` owns complete hosting text, cards, three five-field modal sections and human-readable parsing. At most two 25-option select menus cover the 50-preset guild limit. All edits validate before preview; explicit save checks the original revision. Private modal snapshots cannot retarget an edited preset through a later selection. The prefix is checked before feature-specific interaction-type methods.
@@ -329,6 +332,8 @@ The 8,761-point alternating fixture performs 19,444,308 → 6,643,104 RGB assign
 A public spin has no session controls. A single fresh member lookup both establishes membership and decides whether to offer an officer-only private draft follow-up. That session copies selected settings into a compact summary below the event's 500-character budget and preserves instructions in the 1000-character description. The shared event draft opener accepts an optional `assertSourceCurrent` callback, executed after its fresh officer lookup and before persistence; wheel uses it to reject a private session revoked/expired during the await without fetching the member twice. Subsequent source preset edits/removals cannot alter the copied draft.
 
 ## Shared bingo state and evidence
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 `community.bingo` persists immutable 25-cell board definitions, a free center, current evaluated cells/lines and separate historical notification keys. A partial unique index permits one active board per guild. Archive increments the revision and cancels old board deliveries; public controls must reread this state. Manual approvals use `setManualApproval(guildId, boardId, revision, index, approved, actorId, reason, now)` and retain an audit reason. Claim queues, officer authorization and transport are owned by the bingo interaction layer.
 
@@ -492,6 +497,8 @@ A subsequent bot-wide optimization pass on Node v24.22.1 / Windows x64 (in-memor
 - `/stats` hashes Elo series via streaming SHA-256 (64 bytes instead of retaining up to ~455 KB `JSON.stringify` keys per ladder), `statsLineGraph` uses native `zlib.crc32`, single-loop min/max, integer Bresenham writes, and dense safe-center deduplication with bit-identical decoded pixels, and `ExpiringSessions`, `PacedQueue`, `clanAutosync`, `/clan action:pending`/`roster`, `reporting.buildDoctorEmbeds`, `playerAnalytics`, `commands/lobby`, `commands/actions`, and `commands/wheel` eliminate quadratic checks, timer churn, and redundant fetches. See `test/bot-optimizations.test.mjs`.
 
 ## Lobby alerts
+
+> **Disabled.** This feature is not registered and its background work does not run; the bot now focuses on account linking. Saved data is retained, old buttons receive a private disabled notice, and the description below is kept as reference for re-enabling it. See [disabled features](../README.md#disabled-features).
 
 The feature is separate from history collection: `src/lobby/feed.ts` discovers a supported OpenFront deployment, decodes full/count binary frames and exposes fresh normalized snapshots; `model.ts` matches filters; `store.ts` owns durable state; `messages.ts` renders safe DM/fallback alerts; `worker.ts` runs a nonoverlapping two-second lane with at most eight requests/four sends per tick. `src/commands/lobby.ts` owns private slash actions, map autocomplete and DM/server continuation buttons. The existing guild-only community delivery transport is unchanged.
 
