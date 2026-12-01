@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   ChatInputCommandInteraction,
   EmbedBuilder, Interaction, MessageFlags, SlashCommandBuilder,
@@ -263,12 +263,19 @@ async function loadElo(session: StatsTabs, refreshCurrent: boolean) {
     message: (message ? message + "\n" : "") + "Only real ratings observed by this bot are stored, within the configured history retention. Older Elo cannot be reconstructed from wins or losses." };
 }
 
+function eloGraphKey(points: readonly { at: string | number; rating: number }[]): string {
+  const hash = createHash("sha256");
+  hash.update(String(points.length));
+  for (const point of points) hash.update(`\0${point.at}\x1f${point.rating}`);
+  return hash.digest("hex");
+}
+
 function render(session: StatsTabs, error?: string) {
   let graph: Buffer | null = null;
   if (session.page === "elo") {
     const points = session.elo?.points ?? [];
     if (session.view === "graphs" && points.length) {
-      const key = JSON.stringify(points), cached = session.eloGraphs.get(session.ladder);
+      const key = eloGraphKey(points), cached = session.eloGraphs.get(session.ladder);
       if (cached?.key === key) graph = cached.image;
       else { graph = eloLineGraph(points); session.eloGraphs.set(session.ladder, { key, image: graph }); }
     }

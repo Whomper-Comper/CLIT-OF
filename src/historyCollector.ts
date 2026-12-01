@@ -56,7 +56,7 @@ export class HistoryCollector {
     try {
       const deleted = await this.api.getRecentlyDeletedPlayers(new Date(Math.max(earliest,validCheckpoint ? previous-60_000 : earliest)).toISOString(),{fresh:true});
       if (this.stopping) return {healthy:false,requests:1};
-      for (const player of deleted) this.db.history.purgePlayer(player.publicId,player.deletedAt);
+      this.db.history.purgePlayers(deleted);
       this.db.history.setMeta("deletions_last_success",new Date(now).toISOString());
       this.db.history.setMeta("deletions_error","");
       return {healthy:true,requests:1};

@@ -614,15 +614,20 @@ export class ClanSyncService {
    */
   async getPendingJoinMembers(
     guild: Guild,
-    config: GuildClanConfig
+    config: GuildClanConfig,
+    initialMembers?: Awaited<ReturnType<Guild["members"]["fetch"]>>,
   ): Promise<PendingJoinMember[]> {
-    return this.operation(() => this.getPendingJoinMembersActive(guild, config));
+    return this.operation(() => this.getPendingJoinMembersActive(guild, config, initialMembers));
   }
 
-  private async getPendingJoinMembersActive(guild: Guild, config: GuildClanConfig): Promise<PendingJoinMember[]> {
+  private async getPendingJoinMembersActive(
+    guild: Guild,
+    config: GuildClanConfig,
+    initialMembers?: Awaited<ReturnType<Guild["members"]["fetch"]>>,
+  ): Promise<PendingJoinMember[]> {
     if (!config.join_role_id) return [];
 
-    const members = await guild.members.fetch();
+    const members = initialMembers ?? await guild.members.fetch();
     this.assertRunning();
 
     const pendingList: {
@@ -678,6 +683,11 @@ export class ClanSyncService {
   }
 
   private async handleMemberRoleUpdateActive(oldMember: GuildMember, newMember: GuildMember) {
+    let addedRole = false;
+    for (const roleId of newMember.roles.cache.keys()) {
+      if (!oldMember.roles.cache.has(roleId)) { addedRole = true; break; }
+    }
+    if (!addedRole) return;
     const configs = db.getGuildConfigs(newMember.guild.id);
     if (configs.length === 0) return;
 

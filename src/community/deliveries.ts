@@ -8,13 +8,14 @@ export type { DeliveryInput, DeliveryJob } from "./types.js";
 const hash = (job: Pick<DeliveryInput, "key" | "part">) => createHash("sha256").update(JSON.stringify([job.key, job.part])).digest("hex");
 export const deliveryMarker = (job: Pick<DeliveryInput, "key" | "part">): string => `community:${hash(job).slice(0, 24)}`;
 export const deliveryNonce = (job: Pick<DeliveryInput, "key" | "part">): string => BigInt(`0x${hash(job).slice(0, 16)}`).toString();
-function decode(row: Record<string, unknown>): DeliveryJob {
+export function decodeDelivery(row: Record<string, unknown>): DeliveryJob {
   return { id: String(row.id), key: String(row.delivery_key), guildId: String(row.guild_id), channelId: String(row.channel_id),
     kind: String(row.kind), subjectId: String(row.subject_id), revision: Number(row.revision), dueAt: Number(row.due_at), part: Number(row.part),
     status: row.status as DeliveryJob["status"], leaseId: row.lease_id as string | null, leaseUntil: row.lease_until as number | null,
     attempts: Number(row.attempts), messageId: row.message_id as string | null, lastError: row.last_error as string | null,
     nextAttempt: Number(row.next_attempt), reconcileRequired: !!row.reconcile_required };
 }
+const decode = decodeDelivery;
 export class DeliveryStore {
   constructor(private readonly sql: DatabaseSync) {}
   enqueue(input: DeliveryInput): DeliveryJob {

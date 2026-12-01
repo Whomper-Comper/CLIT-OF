@@ -13,10 +13,16 @@ export function actionOption(actions: CommandActions): SlashCommandStringOption 
     .setRequired(true).addChoices(...Object.keys(actions).map(value => ({ name: value, value })));
 }
 
+const compiledRules = new WeakMap<CommandActions, Record<string, { required?: readonly string[]; allowed: readonly string[] }>>();
+
 /** Validate inputs synchronously before any replies, permission lookups or state changes. */
 export function commandAction<T extends CommandActions>(options: ChatInputCommandInteraction['options'], actions: T): keyof T & string {
-  const rules = Object.fromEntries(Object.entries(actions).map(([name, rule]) => [name, {
-    required: rule.required, allowed: [...(rule.required ?? []), ...(rule.optional ?? [])],
-  }]));
+  let rules = compiledRules.get(actions);
+  if (!rules) {
+    rules = Object.fromEntries(Object.entries(actions).map(([name, rule]) => [name, {
+      required: rule.required, allowed: [...(rule.required ?? []), ...(rule.optional ?? [])],
+    }]));
+    compiledRules.set(actions, rules);
+  }
   return validateAction(options, rules) as keyof T & string;
 }

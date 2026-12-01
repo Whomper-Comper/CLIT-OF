@@ -1,6 +1,13 @@
-import { deflateSync } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 
 export interface RatingGraphPoint { at: string | number; rating: number }
+
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const MARKER_OFFSETS: readonly [number, number][] = (() => {
+  const offsets: [number, number][] = [];
+  for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) if (dx * dx + dy * dy <= 10) offsets.push([dx, dy]);
+  return offsets;
+})();
 
 /** A small dependency-free PNG, so Discord can display a real line chart as an attachment. */
 export function eloLineGraph(values: RatingGraphPoint[]): Buffer | null {
@@ -11,6 +18,11 @@ export function eloLineGraph(values: RatingGraphPoint[]): Buffer | null {
   const pixels = Buffer.alloc(width * height * 3);
   const background = [22, 27, 38], grid = [58, 68, 87], text = [203, 213, 225], line = [96, 165, 250];
   for (let offset = 0; offset < pixels.length; offset += 3) { pixels[offset] = background[0]; pixels[offset + 1] = background[1]; pixels[offset + 2] = background[2]; }
+  const pixelInt = (ix: number, iy: number, color: number[]) => {
+    if (ix < 0 || iy < 0 || ix >= width || iy >= height) return;
+    const offset = (iy * width + ix) * 3;
+    pixels[offset] = color[0]; pixels[offset + 1] = color[1]; pixels[offset + 2] = color[2];
+  };
   const pixel = (x: number, y: number, color: number[]) => {
     if (x < 0 || y < 0 || x >= width || y >= height) return;
     const offset = (Math.round(y) * width + Math.round(x)) * 3;
@@ -21,7 +33,7 @@ export function eloLineGraph(values: RatingGraphPoint[]): Buffer | null {
     const dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     let error = dx + dy;
     for (;;) {
-      pixel(x0, y0, color); if (thick) { pixel(x0, y0 + 1, color); pixel(x0 + 1, y0, color); }
+      pixelInt(x0, y0, color); if (thick) { pixelInt(x0, y0 + 1, color); pixelInt(x0 + 1, y0, color); }
       if (x0 === x1 && y0 === y1) break;
       const twice = 2 * error;
       if (twice >= dy) { error += dy; x0 += sx; }
@@ -35,7 +47,12 @@ export function eloLineGraph(values: RatingGraphPoint[]): Buffer | null {
       x += 6 * scale;
     }
   };
-  let minimum = Math.min(...points.map((point) => point.rating)), maximum = Math.max(...points.map((point) => point.rating));
+  let minimum = points[0].rating, maximum = points[0].rating;
+  for (let index = 1; index < points.length; index++) {
+    const rating = points[index].rating;
+    if (rating < minimum) minimum = rating;
+    if (rating > maximum) maximum = rating;
+  }
   const margin = Math.max(10, (maximum - minimum) * 0.12);
   minimum = Math.floor(minimum - margin); maximum = Math.ceil(maximum + margin);
   const first = points[0].at, last = points[points.length - 1].at;
@@ -56,42 +73,67 @@ export function eloLineGraph(values: RatingGraphPoint[]): Buffer | null {
     write(time(first),left,height-bottom+36);
     if (last !== first) write(time(last),width-right-60,height-bottom+36);
   }
+  const dense = points.length > 2 * (width - left - right);
   // Dense histories can retrace the same thick segment many times per column.
   // Only identical ordered endpoints are interchangeable: reversing Bresenham
   // endpoints can change its tie pixels. Up to two observations per column, keep
   // the original loop: sets cost more when rounded segments rarely repeat.
-  if (points.length > 2 * (width - left - right)) {
+  if (dense) {
     const segments = new Set<number>();
+    let x0 = Math.round(x(points[0].at)), y0 = Math.round(y(points[0].rating));
     for (let index = 1; index < points.length; index++) {
-      const x0 = Math.round(x(points[index - 1].at)), y0 = Math.round(y(points[index - 1].rating));
       const x1 = Math.round(x(points[index].at)), y1 = Math.round(y(points[index].rating));
       // Plot endpoints lie inside the image: x * height + y encodes one point.
       // The ordered pair is below (900 * 380)^2, safely exact below 2^53.
       const key = (x0 * height + y0) * (width * height) + x1 * height + y1;
-      if (segments.has(key)) continue;
-      segments.add(key);
-      drawLine(x0, y0, x1, y1, line, true);
+      if (!segments.has(key)) {
+        segments.add(key);
+        drawLine(x0, y0, x1, y1, line, true);
+      }
+      x0 = x1; y0 = y1;
     }
   } else {
-    for (let index = 1; index < points.length; index++) drawLine(x(points[index - 1].at), y(points[index - 1].rating), x(points[index].at), y(points[index].rating), line, true);
+    let px0 = x(points[0].at), py0 = y(points[0].rating);
+    for (let index = 1; index < points.length; index++) {
+      const px1 = x(points[index].at), py1 = y(points[index].rating);
+      drawLine(px0, py0, px1, py1, line, true);
+      px0 = px1; py0 = py1;
+    }
   }
   // Keep marker coordinates unrounded until pixel(): round(center + offset)
   // can differ from round(center) + offset at floating-point half-pixel edges.
-  for (const point of points) for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) if (dx * dx + dy * dy <= 10) pixel(x(point.at) + dx, y(point.rating) + dy, line);
+  // For dense histories, non-boundary integer centers safely share identical rounded disks.
+  const drawnCenters = dense ? new Uint8Array(width * height) : null;
+  let lastPx = NaN, lastPy = NaN;
+  for (const point of points) {
+    const px = x(point.at), py = y(point.rating);
+    if (dense) {
+      if (px === lastPx && py === lastPy) continue;
+      lastPx = px; lastPy = py;
+      const rx = Math.round(px), ry = Math.round(py);
+      if (rx >= 0 && rx < width && ry >= 0 && ry < height && Math.abs(px - rx) < 0.49 && Math.abs(py - ry) < 0.49) {
+        const idx = ry * width + rx;
+        if (drawnCenters![idx]) continue;
+        drawnCenters![idx] = 1;
+      }
+    }
+    for (const [dx, dy] of MARKER_OFFSETS) pixel(px + dx, py + dy, line);
+  }
   const rows = Buffer.alloc((width * 3 + 1) * height);
   for (let row = 0; row < height; row++) pixels.copy(rows, row * (width * 3 + 1) + 1, row * width * 3, (row + 1) * width * 3);
   const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+  return Buffer.concat([PNG_SIGNATURE, chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), IEND_CHUNK]);
 }
 
 function chunk(type: string, data: Buffer): Buffer {
-  const body = Buffer.concat([Buffer.from(type), data]), result = Buffer.alloc(data.length + 12);
-  result.writeUInt32BE(data.length); body.copy(result, 4);
-  let crc = 0xffffffff;
-  for (const byte of body) { crc ^= byte; for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0); }
-  result.writeUInt32BE((crc ^ 0xffffffff) >>> 0, data.length + 8);
+  const result = Buffer.allocUnsafe(data.length + 12);
+  result.writeUInt32BE(data.length, 0);
+  result.write(type, 4, 4, "ascii");
+  data.copy(result, 8);
+  result.writeUInt32BE(crc32(result.subarray(4, data.length + 8)) >>> 0, data.length + 8);
   return result;
 }
+const IEND_CHUNK = chunk("IEND", Buffer.alloc(0));
 
 const font: Record<string, string[]> = {
   " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],

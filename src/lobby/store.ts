@@ -72,7 +72,8 @@ export class LobbyStore {
    CREATE INDEX IF NOT EXISTS lobby_notification_due ON lobby_notifications(status,next,updated,id);
    CREATE INDEX IF NOT EXISTS lobby_notification_owner ON lobby_notifications(guild,user);
    CREATE INDEX IF NOT EXISTS lobby_notification_retention ON lobby_notifications(updated);
-   CREATE INDEX IF NOT EXISTS lobby_notification_terminal_retention ON lobby_notifications(updated,id) WHERE status IN ('sent','cancelled','review');`);
+   CREATE INDEX IF NOT EXISTS lobby_notification_terminal_retention ON lobby_notifications(updated,id) WHERE status IN ('sent','cancelled','review');
+   CREATE INDEX IF NOT EXISTS lobby_notification_review ON lobby_notifications(guild,updated DESC) WHERE status='review';`);
     // IF NOT EXISTS leaves the installed three-column index unchanged. Upgrade
     // only that legacy definition in the caller's backed-up schema transaction;
     // leave already-upgraded and custom definitions intact on later startups.
@@ -258,6 +259,11 @@ export class LobbyStore {
           this.obsolete(candidate.id, now);
       }
     });
+  }
+  hasSearching(): boolean {
+    return !!this.sql
+      .prepare(`SELECT 1 FROM lobby_searches WHERE state='searching' LIMIT 1`)
+      .get();
   }
   candidates(limit: number, now: number): Search[] {
     const rows = this.sql
@@ -513,7 +519,7 @@ export class LobbyStore {
       .all(guild)
       .map(decodeNotification);
   }
-  prune(now: number, live: Lobby[]): void {
+  prune(now: number, live: Lobby[] | (() => Lobby[])): void {
     const select = this.sql.prepare(
       `SELECT id,source,lobby_id,updated FROM lobby_notifications INDEXED BY lobby_notification_terminal_retention
        WHERE updated<? AND status IN ('sent','cancelled','review') AND (updated,id)>(?,?)
@@ -527,18 +533,20 @@ export class LobbyStore {
       this.pruneCursor = null;
       rows = select.all(cutoff, first.updated, first.id);
     }
-    if (rows.length) {
-      const last = rows[rows.length - 1];
-      this.pruneCursor = { updated: Number(last.updated), id: String(last.id) };
-    }
-    const liveKeys = new Set(live.map((l) => JSON.stringify([l.source, l.id])));
+    if (!rows.length) return;
+    const last = rows[rows.length - 1];
+    this.pruneCursor = { updated: Number(last.updated), id: String(last.id) };
+    const currentLive = typeof live === "function" ? live() : live;
+    const liveKeys = new Set(currentLive.map((l) => JSON.stringify([l.source, l.id])));
     const pending = this.sql.prepare("SELECT 1 FROM lobby_searches WHERE pending=?");
     const remove = this.sql.prepare("DELETE FROM lobby_notifications WHERE id=?");
-    for (const r of rows)
-      if (
-        !liveKeys.has(JSON.stringify([r.source, r.lobby_id])) &&
-        !pending.get(r.id!)
-      )
-        remove.run(r.id!);
+    this.transaction(() => {
+      for (const r of rows)
+        if (
+          !liveKeys.has(JSON.stringify([r.source, r.lobby_id])) &&
+          !pending.get(r.id!)
+        )
+          remove.run(r.id!);
+    });
   }
 }

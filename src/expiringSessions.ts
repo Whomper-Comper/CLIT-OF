@@ -25,18 +25,34 @@ export class ExpiringSessions<T> {
     return value;
   }
   set(id: string, value: T): void {
-    this.sweep();
-    if (!this.values.has(id)) while (this.values.size >= this.capacity) this.values.delete(this.values.keys().next().value!);
+    const now = this.clock.now();
+    const expired = this.evictExpired(now);
+    const replacing = this.values.has(id);
+    let evicted = false;
+    if (!replacing) {
+      while (this.values.size >= this.capacity) {
+        this.values.delete(this.values.keys().next().value!);
+        evicted = true;
+      }
+    }
     this.values.set(id, value);
-    this.schedule();
+    const expiry = this.expiresAt(value);
+    if (expired || replacing || evicted || this.timer === undefined || expiry < this.deadline) {
+      this.schedule();
+    }
   }
   delete(id: string): void { if (this.values.delete(id)) this.schedule(); }
   clear(): void { this.values.clear(); this.schedule(); }
-  sweep(): void {
-    const now = this.clock.now();
-    if (this.timer === undefined || now >= this.deadline) {
-      for (const [id, value] of this.values) if (this.expiresAt(value) <= now) this.values.delete(id);
+  private evictExpired(now: number): boolean {
+    if (this.timer !== undefined && now < this.deadline) return false;
+    let removed = false;
+    for (const [id, value] of this.values) {
+      if (this.expiresAt(value) <= now) { this.values.delete(id); removed = true; }
     }
+    return removed;
+  }
+  sweep(): void {
+    this.evictExpired(this.clock.now());
     // Explicit sweeps may follow a caller-clock jump. Rearm against that clock
     // even when the earliest logical deadline itself has not changed.
     this.schedule(true);

@@ -69,14 +69,17 @@ function matchesMode(game: OpenFrontPlayerGame, mode: AnalyticsMode): boolean {
   return game.mode === (mode === "ffa" ? "Free For All" : mode === "team" ? "Team" : "Humans Vs Nations");
 }
 
-function analyze(games: OpenFrontPlayerGame[]): MatchAnalysis {
-  const wins = games.filter(game => game.result === "victory").length;
-  const losses = games.filter(game => game.result === "defeat").length;
-  const completed = wins + losses;
-  const duration = games.reduce((sum, game) => sum + (game.result === "incomplete" ? 0 : game.durationSeconds), 0);
-  return { total: games.length, wins, losses, incomplete: games.length - completed, completed,
-    winRate: completed ? `${(100 * wins / completed).toFixed(1)}%` : "—",
-    averageDurationSeconds: completed ? duration / completed : null };
+interface MatchAccumulator { total: number; wins: number; losses: number; duration: number }
+function finalizeAnalysis(acc: MatchAccumulator): MatchAnalysis {
+  const completed = acc.wins + acc.losses;
+  return { total: acc.total, wins: acc.wins, losses: acc.losses, incomplete: acc.total - completed, completed,
+    winRate: completed ? `${(100 * acc.wins / completed).toFixed(1)}%` : "—",
+    averageDurationSeconds: completed ? acc.duration / completed : null };
+}
+function addGame(acc: MatchAccumulator, game: OpenFrontPlayerGame): void {
+  acc.total++;
+  if (game.result === "victory") { acc.wins++; acc.duration += game.durationSeconds; }
+  else if (game.result === "defeat") { acc.losses++; acc.duration += game.durationSeconds; }
 }
 
 /**
@@ -103,6 +106,12 @@ export async function loadPlayerAnalytics(
       !Number.isInteger(maxDuration) || maxDuration < 1 || maxDuration > 60_000) throw new RangeError("Invalid statistics scan budget.");
   const started = Date.now();
   let cursor: string | undefined;
+  const normalizedMaps = new Map<string, string>();
+  const mapNameKey = (raw: string) => {
+    let key = normalizedMaps.get(raw);
+    if (key === undefined) { key = normalizeMapName(raw); normalizedMaps.set(raw, key); }
+    return key;
+  };
   const cursors = new Set<string>();
   const seen = new Set<string>();
   const games: OpenFrontPlayerGame[] = [];
@@ -135,7 +144,7 @@ export async function loadPlayerAnalytics(
       if (at < cutoff) { crossedBoundary = true; continue; }
       if (at > now || !matchesMode(game, mode) ||
           (scope !== "all" && game.type.toLowerCase() !== scope) ||
-          (mapKey !== null && normalizeMapName(game.map) !== mapKey)) continue;
+          (mapKey !== null && mapNameKey(game.map) !== mapKey)) continue;
       games.push(game);
     }
     if (!response.nextCursor) { coverage.complete = true; coverage.reason = "exhausted"; break; }
@@ -146,15 +155,17 @@ export async function loadPlayerAnalytics(
     cursor = response.nextCursor;
   }
   games.sort((a, b) => b.start.localeCompare(a.start) || a.gameId.localeCompare(b.gameId));
-  const perMap = new Map<string, { map: string; games: OpenFrontPlayerGame[] }>();
+  const overall: MatchAccumulator = { total: 0, wins: 0, losses: 0, duration: 0 };
+  const perMap = new Map<string, MatchAccumulator & { map: string }>();
   for (const game of games) {
-    const key = normalizeMapName(game.map);
-    const item = perMap.get(key) ?? { map: game.map, games: [] };
-    item.games.push(game);
-    perMap.set(key, item);
+    addGame(overall, game);
+    const key = mapNameKey(game.map);
+    let item = perMap.get(key);
+    if (!item) { item = { map: game.map, total: 0, wins: 0, losses: 0, duration: 0 }; perMap.set(key, item); }
+    addGame(item, game);
   }
-  return { ...analyze(games), games, selection: { mode, scope, period, ...(map ? { map } : {}) },
+  return { ...finalizeAnalysis(overall), games, selection: { mode, scope, period, ...(map ? { map } : {}) },
     start, end, coverage,
-    maps: [...perMap.values()].map(item => ({ map: item.map, ...analyze(item.games) }))
+    maps: [...perMap.values()].map(item => ({ map: item.map, ...finalizeAnalysis(item) }))
       .sort((a, b) => b.total - a.total || a.map.localeCompare(b.map)) };
 }

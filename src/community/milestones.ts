@@ -23,7 +23,8 @@ const POLL_INTERVAL = 15 * 60_000;
 const changed = () => new CommandError('Milestone identity or membership changed. Reopen /milestones action:view.');
 
 export class MilestoneStore {
-  constructor(private readonly sql: DatabaseSync, private readonly identityCurrent?: (binding: IdentityBinding) => boolean) {}
+  constructor(private readonly sql: DatabaseSync, private readonly identityCurrent?: (binding: IdentityBinding) => boolean,
+    private readonly filterCurrentBindings?: (guildId: string, bindings: readonly IdentityBinding[]) => IdentityBinding[]) {}
 
   static initialize(sql: DatabaseSync): void {
     sql.exec(`CREATE TABLE IF NOT EXISTS community_milestone_observations (
@@ -86,23 +87,25 @@ export class MilestoneStore {
   /** Supply one fresh eligible guild inventory. Removed candidates invalidate captured generations. */
   syncCandidates(guildId: string, bindings: IdentityBinding[], now: number): void {
     withCommunityTransaction(this.sql, () => {
+      for (const binding of bindings) if (binding.guildId !== guildId) throw changed();
+      const eligible = this.filterCurrentBindings ? this.filterCurrentBindings(guildId, bindings)
+        : this.identityCurrent ? bindings.filter(binding => this.identityCurrent!(binding)) : bindings;
       const current = new Map(this.sql.prepare(`SELECT discord_id,public_id,linked_at
         FROM community_milestone_candidates WHERE guild_id=?`).all(guildId)
         .map(row => [String(row.discord_id), { publicId: String(row.public_id), linkedAt: String(row.linked_at) }]));
       const present = new Set<string>();
       let writeCandidate: ((binding: IdentityBinding, now: number) => void) | undefined;
-      for (const binding of bindings) {
-        if (binding.guildId !== guildId) throw changed();
-        if (this.identityCurrent && !this.identityCurrent(binding)) continue;
+      for (const binding of eligible) {
         present.add(binding.discordId);
         const prior = current.get(binding.discordId);
         if (prior?.publicId === binding.publicId && prior.linkedAt === binding.linkedAt) continue;
         (writeCandidate ??= this.candidateWriter())(binding, now);
         current.set(binding.discordId, { publicId: binding.publicId, linkedAt: binding.linkedAt });
       }
+      let removeCandidate: ReturnType<DatabaseSync['prepare']> | undefined;
       for (const discordId of current.keys()) {
         if (!present.has(discordId)) {
-          this.sql.prepare('DELETE FROM community_milestone_candidates WHERE guild_id=? AND discord_id=?').run(guildId, discordId);
+          (removeCandidate ??= this.sql.prepare('DELETE FROM community_milestone_candidates WHERE guild_id=? AND discord_id=?')).run(guildId, discordId);
         }
       }
     });
@@ -222,15 +225,20 @@ export class MilestoneStore {
         games=excluded.games,wins=excluded.wins,losses=excluded.losses,observed_at=excluded.observed_at`)
         .run(binding.guildId, binding.publicId, binding.discordId, binding.linkedAt,
           counters.games.toString(), counters.wins.toString(), counters.losses.toString(), now);
-      for (const key of result.initialized) {
-        const [metric, threshold] = key.split(':');
-        this.sql.prepare(`INSERT OR IGNORE INTO community_milestone_thresholds(guild_id,public_id,metric,threshold)
-          VALUES(?,?,?,?)`).run(binding.guildId, binding.publicId, metric, threshold);
+      if (result.initialized.length) {
+        const initThreshold = this.sql.prepare(`INSERT OR IGNORE INTO community_milestone_thresholds(guild_id,public_id,metric,threshold)
+          VALUES(?,?,?,?)`);
+        for (const key of result.initialized) {
+          const [metric, threshold] = key.split(':');
+          initThreshold.run(binding.guildId, binding.publicId, metric, threshold);
+        }
       }
-      for (const award of result.awards) {
-        this.sql.prepare(`UPDATE community_milestone_thresholds SET total=?,observed_at=?
-          WHERE guild_id=? AND public_id=? AND metric=? AND threshold=? AND total IS NULL`)
-          .run(award.total, now, binding.guildId, binding.publicId, award.metric, award.threshold);
+      if (result.awards.length) {
+        const awardThreshold = this.sql.prepare(`UPDATE community_milestone_thresholds SET total=?,observed_at=?
+          WHERE guild_id=? AND public_id=? AND metric=? AND threshold=? AND total IS NULL`);
+        for (const award of result.awards) {
+          awardThreshold.run(award.total, now, binding.guildId, binding.publicId, award.metric, award.threshold);
+        }
       }
       this.sql.prepare(`UPDATE community_milestone_candidates SET failures=0,last_success=?,next_attempt=?
         WHERE guild_id=? AND discord_id=? AND public_id=? AND linked_at=?`)
@@ -262,12 +270,17 @@ export function purgeMilestones(sql: DatabaseSync, scope: 'identity' | 'account'
     UNION SELECT public_id FROM community_milestone_intents WHERE ${clause}
     UNION SELECT public_id FROM community_milestone_account_attempts WHERE ${clause}`)
     .all(...args, ...args, ...args, ...args);
-  sql.prepare(`DELETE FROM community_deliveries WHERE kind='milestone' AND subject_id IN
-    (SELECT id FROM community_milestone_intents WHERE ${clause})`).run(...args);
+  sql.prepare(`DELETE FROM community_deliveries WHERE (guild_id,kind,subject_id) IN
+    (SELECT guild_id,'milestone',id FROM community_milestone_intents WHERE ${clause})`).run(...args);
   sql.prepare(`DELETE FROM community_milestone_thresholds WHERE (guild_id,public_id) IN
     (SELECT guild_id,public_id FROM community_milestone_observations WHERE ${clause})`).run(...args);
   for (const table of ['community_milestone_observations', 'community_milestone_candidates', 'community_milestone_intents']) {
     sql.prepare(`DELETE FROM ${table} WHERE ${clause}`).run(...args);
+  }
+  if (!accounts.length) return;
+  if (scope === 'account' && guildId === undefined) {
+    sql.prepare('DELETE FROM community_milestone_account_attempts WHERE public_id=?').run(id);
+    return;
   }
   const affected = JSON.stringify(accounts.map(account => account.public_id));
   // Transfer minimal ownership metadata to a remaining candidate; retain no departed origin IDs.
@@ -282,4 +295,16 @@ export function purgeMilestones(sql: DatabaseSync, scope: 'identity' | 'account'
     WHERE public_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS
     (SELECT 1 FROM community_milestone_candidates c WHERE c.public_id=community_milestone_account_attempts.public_id)`)
     .run(affected);
+}
+
+export function purgeMilestonesAccounts(sql: DatabaseSync, publicIds: readonly string[]): void {
+  if (!publicIds.length) return;
+  const encoded = JSON.stringify(publicIds);
+  sql.prepare(`DELETE FROM community_deliveries WHERE (guild_id,kind,subject_id) IN
+    (SELECT guild_id,'milestone',id FROM community_milestone_intents WHERE public_id IN (SELECT value FROM json_each(?)))`).run(encoded);
+  sql.prepare(`DELETE FROM community_milestone_thresholds WHERE (guild_id,public_id) IN
+    (SELECT guild_id,public_id FROM community_milestone_observations WHERE public_id IN (SELECT value FROM json_each(?)))`).run(encoded);
+  for (const table of ['community_milestone_observations', 'community_milestone_candidates', 'community_milestone_intents', 'community_milestone_account_attempts']) {
+    sql.prepare(`DELETE FROM ${table} WHERE public_id IN (SELECT value FROM json_each(?))`).run(encoded);
+  }
 }

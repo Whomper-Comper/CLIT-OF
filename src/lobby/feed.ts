@@ -26,7 +26,7 @@ interface Options {
 /** One shared broadcast connection. Unsupported deployments fail closed until the codec is updated. */
 export class LobbyFeed {
   private current: LobbySnapshot | null = null;
-  private readonly lobbyIndex = new Map<string, Lobby>();
+  private readonly lobbyIndex = new Map<string, Map<string, Lobby>>();
   private ws: WebSocket | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = true;
@@ -39,15 +39,15 @@ export class LobbyFeed {
     this.now = options.now ?? Date.now;
   }
   snapshot(): LobbySnapshot | null {
-    return this.current && this.now() - this.current.observedAt < 30_000
-      ? structuredClone(this.current)
-      : null;
+    if (!this.current || this.now() - this.current.observedAt >= 30_000) return null;
+    // Normalized lobbies contain only scalar fields; shallow object copies avoid structuredClone overhead.
+    return { observedAt: this.current.observedAt, lobbies: this.current.lobbies.map((lobby) => ({ ...lobby })) };
   }
   /** Fresh point lookup; normalized lobbies contain only scalar fields. */
   getLobby(source: string, id: string): Lobby | null {
     if (!this.current || this.now() - this.current.observedAt >= 30_000)
       return null;
-    const lobby = this.lobbyIndex.get(JSON.stringify([source, id]));
+    const lobby = this.lobbyIndex.get(source)?.get(id);
     return lobby ? { ...lobby } : null;
   }
   accept(message: any, source: string): void {
@@ -87,19 +87,24 @@ export class LobbyFeed {
           ),
         };
         for (const lobby of this.current.lobbies) {
-          const key = JSON.stringify([lobby.source, lobby.id]);
+          let byId = this.lobbyIndex.get(lobby.source);
+          if (!byId) {
+            byId = new Map<string, Lobby>();
+            this.lobbyIndex.set(lobby.source, byId);
+          }
           // Match Array.find's first-duplicate behavior used by delivery checks.
-          if (!this.lobbyIndex.has(key)) this.lobbyIndex.set(key, lobby);
+          if (!byId.has(lobby.id)) byId.set(lobby.id, lobby);
         }
       } else if (message.type === "counts") {
         if (!this.current) return;
-        if (
-          !message.counts ||
-          Object.values(message.counts).some(
-            (n) => !Number.isSafeInteger(n) || Number(n) < 0,
-          )
-        )
+        if (!message.counts || typeof message.counts !== "object")
           throw new Error("Invalid lobby counts");
+        for (const key in message.counts) {
+          if (!Object.prototype.hasOwnProperty.call(message.counts, key)) continue;
+          const n = message.counts[key];
+          if (!Number.isSafeInteger(n) || Number(n) < 0)
+            throw new Error("Invalid lobby counts");
+        }
         // Normalized state is privately owned; public reads return defensive copies.
         // Retaining these objects also keeps the full-frame index current.
         this.current.observedAt = now;

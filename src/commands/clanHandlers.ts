@@ -4,6 +4,7 @@ import { openfrontApi, type OpenFrontClanMembership } from "../api.js";
 import { ClanSyncService, GuildClanSyncResult } from "../clanSync.js";
 import { configSnapshot, newClanDraft, normalizeClanTag, validateClanDraft } from "../setupConfig.js";
 import { toEpochSeconds } from "../utils.js";
+import { humanMemberLinks } from "../memberLinks.js";
 import { affectedRoleMemberIds, clanRoleMappingsChanged, desiredRoles } from "../roles.js";
 import { CommandError, identityBindingCurrent, identityLocks, label, pageOf, playerId, privateReply, commandReplyOptions, profileLink, sendEmbeds, shortText, throttle } from "./support.js";
 import { checkClanAccess, checkConfigAccess, requireClanAccess, requireConfigAccess } from "../access.js";
@@ -201,20 +202,22 @@ async function pending(i: GuildCommand, sync: ClanSyncService) {
   const available = configs(i).filter((c) => c.join_role_id);
   if (!available.length) throw new CommandError("No approval role is configured for the selected clans. A server manager can set join_role with `/clan` action `setup`.");
   const configsSnapshot = JSON.stringify(db.getGuildConfigs(i.guildId).map(configSnapshot));
+  const initialMembers = await members(i.guild);
   const entries: { config: GuildClanConfig; entry: Awaited<ReturnType<ClanSyncService['getPendingJoinMembers']>>[number] }[] = [];
   for (const c of available) {
-    const list = await sync.getPendingJoinMembers(i.guild, c);
+    const list = await sync.getPendingJoinMembers(i.guild, c, initialMembers);
     for (const entry of list) entries.push({ config: c, entry });
   }
   const currentMembers = await members(i.guild);
   await requireClanAccess(i.guild, i.user.id);
   if (JSON.stringify(db.getGuildConfigs(i.guildId).map(configSnapshot)) !== configsSnapshot)
     throw new CommandError("Clan configuration changed while loading. Try again.");
+  const currentLinks = new Map(db.getEffectiveLinks(i.guildId).map(link => [link.discord_id, link]));
   const lines = entries.filter(({config, entry}) => {
     const currentMember = currentMembers.get(entry.member.id);
-    const currentLink = db.getEffectiveLink(i.guildId, entry.member.id);
+    const currentLink = currentLinks.get(entry.member.id);
     return !!currentMember && !currentMember.user.bot && !!config.join_role_id && currentMember.roles.cache.has(config.join_role_id) &&
-      (entry.link ? identityBindingCurrent(i.guildId, entry.link) : !currentLink);
+      (entry.link ? !!currentLink && currentLink.openfront_id === entry.link.openfront_id && currentLink.linked_at === entry.link.linked_at : !currentLink);
   }).map(({config, entry}) => entry.link
     ? `• [${config.clan_tag}] <@${entry.member.id}> — ${profileLink(entry.link.openfront_id, entry.ofUsername || entry.link.openfront_id)}`
     : `• [${config.clan_tag}] <@${entry.member.id}> — needs to use /link`);
@@ -229,7 +232,7 @@ async function roster(i: GuildCommand) {
   const allConfigs = db.getGuildConfigs(i.guildId);
   const configsSnapshot = JSON.stringify(allConfigs.map(configSnapshot));
   const allMembers = await members(i.guild);
-  const links = db.getEffectiveLinks(i.guildId).filter((link) => allMembers.has(link.discord_id));
+  const links = humanMemberLinks(db.getEffectiveLinks(i.guildId), allMembers);
   const candidates: { link: LinkedUser; name: string; role: string; clans: OpenFrontClanMembership[] }[] = [];
   let next = 0;
   let unavailable = 0;
@@ -251,11 +254,14 @@ async function roster(i: GuildCommand) {
   await requireClanAccess(i.guild, i.user.id);
   if (JSON.stringify(db.getGuildConfigs(i.guildId).map(configSnapshot)) !== configsSnapshot)
     throw new CommandError("Clan configuration changed while loading. Try again.");
+  const currentLinks = new Map(db.getEffectiveLinks(i.guildId).map(link => [link.discord_id, link]));
   const approvalRoles = new Set(allConfigs.map(config => config.join_role_id).filter((id): id is string => !!id));
   const selectedRoles = managedRoles([c]);
   const rows = candidates.flatMap(({link, name, role, clans}) => {
     const discordMember = currentMembers.get(link.discord_id);
-    if (!discordMember || discordMember.user.bot || !identityBindingCurrent(i.guildId, link)) return [];
+    const currentLink = currentLinks.get(link.discord_id);
+    if (!discordMember || discordMember.user.bot || !currentLink ||
+        currentLink.openfront_id !== link.openfront_id || currentLink.linked_at !== link.linked_at) return [];
     const expected = [c.member_role_id, role !== "member" ? c.officer_role_id : null,
       role === "leader" ? c.leader_role_id : null].filter((id): id is string => !!id);
     const wanted = desiredRoles(allConfigs, clans);

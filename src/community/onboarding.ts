@@ -35,13 +35,25 @@ export class OnboardingStore {
     entries: OnboardingEnrollment[];
     pages: number;
   } {
-    const members = JSON.stringify(memberIds);
-    const where = 'guild_id=? AND discord_id IN (SELECT value FROM json_each(?))';
-    const total = Number(this.sql.prepare(`SELECT count(*) AS n FROM community_onboarding WHERE ${where}`).get(guildId, members)!.n);
+    const members = new Set(memberIds);
+    const start = page * 10, end = start + 10;
+    let total = 0;
+    const selectedIds: string[] = [];
+    // Stream the covering (guild_id, enrolled_at, discord_id) index directly to avoid json_each parsing and temp sorting.
+    const rows = this.sql.prepare(`SELECT discord_id FROM community_onboarding INDEXED BY community_onboarding_page
+      WHERE guild_id=? ORDER BY enrolled_at,discord_id`).iterate(guildId);
+    for (const row of rows) {
+      const id = String(row.discord_id);
+      if (!members.has(id)) continue;
+      if (total >= start && total < end) selectedIds.push(id);
+      total++;
+    }
     const pages = Math.max(1, Math.ceil(total / 10));
     if (!Number.isInteger(page) || page < 0 || page >= pages)
       throw new CommandError(`Choose an onboarding queue page from 1 to ${pages}.`);
-    const entries = this.sql.prepare(`SELECT * FROM community_onboarding WHERE ${where} ORDER BY enrolled_at,discord_id LIMIT 10 OFFSET ?`).all(guildId, members, page * 10).map(decode);
+    if (!selectedIds.length) return { entries: [], pages };
+    const fetch = this.sql.prepare('SELECT * FROM community_onboarding WHERE guild_id=? AND discord_id=?');
+    const entries = selectedIds.map(id => decode(fetch.get(guildId, id)!));
     return { entries, pages };
   }
   binding(guildId: string, discordId: string): string | null {

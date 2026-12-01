@@ -33,6 +33,7 @@ const SETTINGS_COLUMNS = `guild_id,revision,clan_history_enabled,player_history_
 export class HistoryStore {
   constructor(private readonly db: DatabaseSync, private readonly cleanup?: {
     purgeAccount(publicId: string): void;
+    purgeAccounts?(publicIds: readonly string[]): void;
     clearGameEvidence(guildId?: string): void;
     retainGameEvidence?(guildId: string, cutoff: number): void;
   }) {}
@@ -49,6 +50,7 @@ export class HistoryStore {
         guild_id TEXT NOT NULL, clan_tag TEXT NOT NULL, game_id TEXT NOT NULL, game_start TEXT NOT NULL,
         payload TEXT NOT NULL, PRIMARY KEY(guild_id,clan_tag,game_id));
       CREATE INDEX IF NOT EXISTS history_clan_time ON history_clan_matches(guild_id,game_start);
+      CREATE INDEX IF NOT EXISTS history_clan_tag_time ON history_clan_matches(guild_id,clan_tag,game_start DESC,game_id);
       CREATE TABLE IF NOT EXISTS history_player_matches (
         guild_id TEXT NOT NULL, public_id TEXT NOT NULL, discord_id TEXT NOT NULL,
         game_id TEXT NOT NULL, game_start TEXT NOT NULL, payload TEXT NOT NULL,
@@ -165,8 +167,12 @@ export class HistoryStore {
       SELECT json_extract(value,'$.publicId'),json_extract(value,'$.discordId') FROM json_each(?))` : "";
     const statement = this.db.prepare(`SELECT public_id,discord_id,payload FROM history_player_matches WHERE guild_id=? AND game_start>=? AND game_start<?${scope} ORDER BY game_start DESC,game_id`);
     const rows = identities ? statement.iterate(guild,start,end,JSON.stringify(identities)) : statement.iterate(guild,start,end);
-    for (const row of rows) yield { ...JSON.parse(String(row.payload)) as OpenFrontPlayerSession,
-      public_id: String(row.public_id), discord_id: String(row.discord_id) };
+    for (const row of rows) {
+      const session = JSON.parse(String(row.payload)) as StoredPlayerSession;
+      session.public_id = String(row.public_id);
+      session.discord_id = String(row.discord_id);
+      yield session;
+    }
   }
   upsertPlayerMatches(guild: string, publicId: string, discordId: string, matches: OpenFrontPlayerSession[]) {
     if (this.isDeleted(publicId)) return;
@@ -225,8 +231,9 @@ export class HistoryStore {
     const days = Number.isFinite(settings.retention_days) ? Math.max(1,Math.min(365,settings.retention_days)) : 90;
     const retainedStart = Math.max(start,now-days*DAY);
     if (end <= retainedStart) return [];
+    // Constrain by PK (guild_id, public_id, ladder) instead of scanning every guild player via history_elo_time.
     return this.db.prepare(`SELECT observed_at,rating FROM history_observed_elo
-      WHERE guild_id=? AND public_id=? AND ladder=? AND observed_at>=? AND observed_at<? ORDER BY observed_at`)
+      WHERE guild_id=? AND public_id=? AND ladder=? AND +observed_at>=? AND +observed_at<? ORDER BY +observed_at`)
       .all(guild,publicId,ladder,iso(retainedStart),iso(end)).map(row => ({at:String(row.observed_at),rating:Number(row.rating)}));
   }
   pruneEloObservations(now = Date.now()): void {
@@ -399,6 +406,28 @@ export class HistoryStore {
     this.db.prepare("DELETE FROM history_observed_elo WHERE public_id=?").run(publicId);
     this.db.prepare("DELETE FROM history_jobs WHERE kind='player' AND subject=?").run(publicId);
     this.db.prepare("DELETE FROM history_coverage WHERE kind='player' AND subject=?").run(publicId);
+  }
+  /** Batch deletion-feed purges into one synchronous savepoint with reused statements. */
+  purgePlayers(players: readonly { publicId: string; deletedAt: string }[]) {
+    if (!players.length) return;
+    this.savePage(() => {
+      const ids = [...new Set(players.map(player => player.publicId))];
+      if (this.cleanup?.purgeAccounts) this.cleanup.purgeAccounts(ids);
+      else if (this.cleanup?.purgeAccount) for (const id of ids) this.cleanup.purgeAccount(id);
+      const tombstone = this.db.prepare("INSERT INTO history_deleted_players(public_id,deleted_at) VALUES(?,?) ON CONFLICT(public_id) DO UPDATE SET deleted_at=excluded.deleted_at");
+      for (const player of players) tombstone.run(player.publicId, player.deletedAt);
+      const encoded = JSON.stringify(ids);
+      this.db.prepare("DELETE FROM history_player_matches WHERE public_id IN (SELECT value FROM json_each(?))").run(encoded);
+      this.db.prepare("DELETE FROM history_observed_elo WHERE public_id IN (SELECT value FROM json_each(?))").run(encoded);
+      this.db.prepare("DELETE FROM history_jobs WHERE kind='player' AND subject IN (SELECT value FROM json_each(?))").run(encoded);
+      this.db.prepare("DELETE FROM history_coverage WHERE kind='player' AND subject IN (SELECT value FROM json_each(?))").run(encoded);
+    });
+  }
+  deletedSet(publicIds: readonly string[]): Set<string> {
+    if (!publicIds.length) return new Set();
+    const unique = [...new Set(publicIds)];
+    return new Set(this.db.prepare("SELECT public_id FROM history_deleted_players WHERE public_id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(unique)).map(row => String(row.public_id)));
   }
   isDeleted(publicId: string): boolean { return !!this.db.prepare("SELECT 1 FROM history_deleted_players WHERE public_id=?").get(publicId); }
   clearGuildPlayerMatches(guild: string) {
