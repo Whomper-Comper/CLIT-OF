@@ -108,8 +108,8 @@ client.on(Events.InteractionCreate, (interaction) => lifecycle.run(async () => {
       if (await handleCommunityInteraction(interaction)) return;
       if (await handleConfigInteraction(interaction, clanSyncService)) return;
       if (await handleStatsInteraction(interaction)) return;
+      if (await handleWhoisInteraction(interaction)) return;
     }
-    if (await handleWhoisInteraction(interaction)) return;
 
     if (!interaction.isChatInputCommand()) return;
 
