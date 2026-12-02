@@ -28,6 +28,8 @@ Start with the guide for your role. The detailed references describe the impleme
 | [Development](docs/development.md) | Local workflow, test inventory, targeted checks, and extending commands, settings, and data collection |
 | [Agent guidance](AGENTS.md) | Shared instructions for AI agents working locally or from GitHub |
 | [Local agent handoff](docs/local-agent-guide.md) | Portable checkout, verification, and publication workflow, with boundaries for related projects |
+| [Terms of Service](TERMS_OF_SERVICE.md) | Acceptable use, disclaimers, and service terms for Discord app verification |
+| [Privacy Policy](PRIVACY_POLICY.md) | Data collected, `GuildMembers` intent rationale, retention, and self-service deletion (`/unlink`) |
 
 ## What the bot does
 
